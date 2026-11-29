@@ -1,0 +1,72 @@
+<resources>
+    <string name="app_name">ObsidianVault</string>
+
+    <!-- Navigation -->
+    <string name="nav_vault">Vault</string>
+    <string name="nav_generator">Generator</string>
+    <string name="nav_sync">GitHub Sync</string>
+    <string name="nav_security">Security</string>
+
+    <!-- Auth & Lock -->
+    <string name="vault_tagline">Zero-Knowledge AES-256 Encrypted Vault</string>
+    <string name="create_vault_title">Initialize Master Vault</string>
+    <string name="create_vault_subtitle">Your Master Password derives the AES-256-GCM key locally. It is never stored or transmitted.</string>
+    <string name="restore_vault_title">Restore from GitHub</string>
+    <string name="restore_vault_subtitle">Connect your private repository to pull vault_meta.json and decrypt your existing items.</string>
+    <string name="unlock_vault_title">Vault Locked</string>
+    <string name="unlock_vault_subtitle">Authenticate with biometrics or enter your Master Password to decrypt in memory.</string>
+    <string name="master_password_label">Master Password</string>
+    <string name="confirm_password_label">Confirm Master Password</string>
+    <string name="unlock_button">Unlock Vault</string>
+    <string name="unlock_biometric_button">Unlock with Biometrics</string>
+    <string name="create_vault_button">Create Encrypted Vault</string>
+    <string name="restore_pull_button">Connect &amp; Restore Vault</string>
+    <string name="enable_biometric_setup">Enable Biometric Unlock</string>
+
+    <!-- Vault Dashboard -->
+    <string name="search_vault_placeholder">Search accounts, notes, files…</string>
+    <string name="filter_all">All</string>
+    <string name="filter_accounts">Accounts</string>
+    <string name="filter_notes">Notes</string>
+    <string name="filter_files">Files</string>
+    <string name="filter_favorites">Favorites</string>
+    <string name="empty_vault_title">Your Obsidian Vault is Empty</string>
+    <string name="empty_vault_body">Store passwords, confidential notes, or encrypted files. Every record is sealed with AES-256-GCM before touching disk or GitHub.</string>
+    <string name="add_item_cd">Add encrypted item</string>
+    <string name="add_account">New Account</string>
+    <string name="add_note">New Secure Note</string>
+    <string name="add_file">Encrypt File</string>
+
+    <!-- Sync -->
+    <string name="sync_title">GitHub Repository Database</string>
+    <string name="sync_manual_badge">Manual Push &amp; Pull</string>
+    <string name="github_owner_label">GitHub Owner / Username</string>
+    <string name="github_repo_label">Private Repository Name</string>
+    <string name="github_branch_label">Branch</string>
+    <string name="github_pat_label">Personal Access Token (PAT)</string>
+    <string name="test_connection">Test Connection</string>
+    <string name="save_config">Save Config</string>
+    <string name="pull_from_github">Pull from GitHub</string>
+    <string name="push_to_github">Push to GitHub</string>
+
+    <!-- Generator -->
+    <string name="generator_title">Cryptographic Generator</string>
+    <string name="regenerate_cd">Generate new password</string>
+    <string name="copy_password">Copy</string>
+    <string name="save_as_account">Save as Account</string>
+
+    <!-- Security -->
+    <string name="security_title">Security Center</string>
+    <string name="lock_now">Lock Vault Now</string>
+    <string name="change_master_password">Change Master Password</string>
+
+    <!-- Common -->
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="delete">Delete</string>
+    <string name="edit">Edit</string>
+    <string name="close">Close</string>
+    <string name="copy">Copy</string>
+    <string name="copied_to_clipboard">Copied to clipboard</string>
+    <string name="secret_copied">Copied securely to clipboard</string>
+</resources>
