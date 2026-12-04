@@ -53,9 +53,15 @@ jobs:
       - name: Prepare APK artifact
         id: apk
         run: |
-          APK_NAME="ObsidianVault-v1.0-debug.apk"
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v1.1.0-debug"
+          fi
+          APK_NAME="ObsidianVault-${TAG}.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
           SHA256=$(sha256sum "$APK_NAME" | awk '{print $1}')
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "name=$APK_NAME" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
 
@@ -71,11 +77,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            TAG="${{ github.ref_name }}"
-          else
-            TAG="v1.0.0-debug"
-          fi
+          TAG="${{ steps.apk.outputs.tag }}"
 
           NOTES=$(cat <<EOF
           ## ObsidianVault ($TAG)
