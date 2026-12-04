@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -93,6 +94,7 @@ fun GitHubSyncScreen(
     onDisconnect: () -> Unit,
     onManualPull: () -> Unit,
     onManualPush: () -> Unit,
+    onShowLoginQr: () -> Unit,
     onNotice: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -282,6 +284,23 @@ fun GitHubSyncScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Push", style = MaterialTheme.typography.labelLarge)
                             }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onShowLoginQr,
+                            enabled = !uiState.isSyncing,
+                            border = BorderStroke(1.dp, VaultEmerald.copy(alpha = 0.55f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = VaultEmerald),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("show_login_qr_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(19.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Show Encrypted Login QR", style = MaterialTheme.typography.labelLarge)
                         }
                     } else {
                         // Not yet connected -> Primary OAuth Device Flow + Auto-Repo card

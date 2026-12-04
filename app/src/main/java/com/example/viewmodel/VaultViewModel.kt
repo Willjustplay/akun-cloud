@@ -13,6 +13,7 @@ import com.example.data.repository.GitHubSyncRepository
 import com.example.data.repository.ProvisionedGitHubRepo
 import com.example.data.repository.VaultRepository
 import com.example.security.GitHubRepoConfig
+import com.example.security.QrLoginCodec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,10 +45,12 @@ class VaultViewModel(
     private val _authError = MutableStateFlow<String?>(null)
     private val _prefillPassword = MutableStateFlow<String?>(null)
     private val _oauthAuthState = MutableStateFlow<GitHubDeviceAuthUiState>(GitHubDeviceAuthUiState.Idle)
+    private val _hasScannedLoginQr = MutableStateFlow(false)
 
     private var oauthJob: Job? = null
-    // Kept private inside ViewModel so the raw OAuth token is never exposed in UI state snapshots
+    // Kept private inside ViewModel so raw OAuth tokens / scanned QR payloads stay out of UI snapshots
     private var pendingProvisionedRepo: ProvisionedGitHubRepo? = null
+    private var pendingScannedQrRaw: String? = null
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
@@ -66,9 +69,10 @@ class VaultViewModel(
 
     private val githubSliceFlow = combine(
         vaultRepository.preferences.gitHubConfigFlow,
-        _oauthAuthState
-    ) { config, oauthState ->
-        GitHubSlice(config, oauthState)
+        _oauthAuthState,
+        _hasScannedLoginQr
+    ) { config, oauthState, hasQr ->
+        GitHubSlice(config, oauthState, hasQr)
     }
 
     private val vaultContentFlow = combine(
@@ -109,6 +113,7 @@ class VaultViewModel(
             gitHubConfig = gh.config,
             oauthAuthState = gh.oauthState,
             hasBuiltInOAuthClientId = defaultOAuthClientId.isNotBlank(),
+            hasScannedLoginQr = gh.hasScannedQr,
             allItems = items,
             filteredItems = filtered,
             searchQuery = query,
@@ -135,7 +140,8 @@ class VaultViewModel(
 
     private data class GitHubSlice(
         val config: GitHubRepoConfig,
-        val oauthState: GitHubDeviceAuthUiState
+        val oauthState: GitHubDeviceAuthUiState,
+        val hasScannedQr: Boolean
     )
 
     private data class VaultContentSlice(
@@ -323,6 +329,58 @@ class VaultViewModel(
         }
     }
 
+    fun onLoginQrScanned(rawQrText: String): String? {
+        val parsed = QrLoginCodec.parseEnvelope(rawQrText)
+        return parsed.fold(
+            onSuccess = {
+                cancelGitHubDeviceLogin()
+                pendingScannedQrRaw = rawQrText.trim()
+                _hasScannedLoginQr.value = true
+                _authError.value = null
+                null
+            },
+            onFailure = { e ->
+                e.message ?: "Invalid ObsidianVault Login QR."
+            }
+        )
+    }
+
+    fun clearScannedLoginQr() {
+        pendingScannedQrRaw = null
+        _hasScannedLoginQr.value = false
+        _authError.value = null
+    }
+
+    fun restoreFromScannedLoginQr(masterPassword: String, enableBiometric: Boolean) {
+        val rawQr = pendingScannedQrRaw
+        if (rawQr.isNullOrBlank()) {
+            _authError.value = "Scan an Encrypted Login QR first."
+            _hasScannedLoginQr.value = false
+            return
+        }
+        if (masterPassword.isBlank()) {
+            _authError.value = "Enter your Master Password to decrypt this Login QR."
+            return
+        }
+        viewModelScope.launch {
+            _isAuthBusy.value = true
+            _authError.value = null
+            syncRepository.restoreFromEncryptedLoginQr(
+                rawQrText = rawQr,
+                masterPassword = masterPassword,
+                enableBiometric = enableBiometric
+            ).onSuccess { result ->
+                pendingScannedQrRaw = null
+                _hasScannedLoginQr.value = false
+                cancelGitHubDeviceLogin()
+                _snackbarEvents.tryEmit("Vault restored via Login QR: ${result.summary}")
+            }.onFailure { e ->
+                _authError.value = e.message ?: "QR login failed."
+            }
+            _isAuthBusy.value = false
+        }
+    }
+
     fun createVault(masterPassword: String, confirmPassword: String, enableBiometric: Boolean) {
         if (masterPassword.length < 8) {
             _authError.value = "Master Password must be at least 8 characters."
@@ -338,6 +396,7 @@ class VaultViewModel(
             vaultRepository.initializeNewVault(masterPassword, enableBiometric)
                 .onSuccess {
                     cancelGitHubDeviceLogin()
+                    clearScannedLoginQr()
                     _snackbarEvents.tryEmit("Vault created with AES-256-GCM encryption.")
                 }
                 .onFailure { e ->
@@ -367,6 +426,7 @@ class VaultViewModel(
                 enableBiometric = enableBiometric
             ).onSuccess { result ->
                 cancelGitHubDeviceLogin()
+                clearScannedLoginQr()
                 _snackbarEvents.tryEmit("Vault restored: ${result.summary}")
             }.onFailure { e ->
                 _authError.value = e.message ?: "Restore failed."
@@ -379,6 +439,7 @@ class VaultViewModel(
         super.onCleared()
         oauthJob?.cancel()
         pendingProvisionedRepo = null
+        pendingScannedQrRaw = null
     }
 
 

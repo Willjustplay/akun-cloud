@@ -56,7 +56,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${{ github.ref_name }}"
           else
-            TAG="v1.1.0-debug"
+            TAG="v1.2.0-debug"
           fi
           APK_NAME="ObsidianVault-${TAG}.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"

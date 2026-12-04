@@ -11,6 +11,8 @@ import com.example.data.remote.GitHubPutContentRequest
 import com.example.security.Aes256Crypto
 import com.example.security.GitHubAuthMethod
 import com.example.security.GitHubRepoConfig
+import com.example.security.QrLoginCodec
+import com.example.security.QrLoginSecretPayload
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -85,6 +87,112 @@ class GitHubSyncRepository(
                 branchExists = branchExists,
                 message = message
             )
+        }
+    }
+
+    suspend fun generateEncryptedLoginQrPayload(): Result<String> = withContext(Dispatchers.Default) {
+        runCatching {
+            val masterKey = vaultRepository.currentKeyOrNull()
+                ?: throw IllegalStateException("Unlock the vault before generating a Login QR.")
+            val config = requireConfiguredRepo()
+            val token = preferences.getDecryptedGitHubPat()
+                ?: throw IllegalStateException("GitHub token is missing. Reconnect GitHub in Sync settings.")
+            val metaJson = preferences.getVaultMetaJson()
+                ?: throw IllegalStateException("Vault metadata missing. Re-initialize vault first.")
+            val meta = vaultRepository.parseVaultMeta(metaJson)
+                ?: throw IllegalStateException("Corrupted local vault metadata.")
+
+            val secret = QrLoginSecretPayload(
+                owner = config.owner,
+                repo = config.repo,
+                branch = config.branch,
+                token = token,
+                authMethod = config.authMethod.name,
+                oauthClientId = config.customOAuthClientId.ifBlank { null }
+            )
+            QrLoginCodec.encodeEncryptedQrPayload(secret, meta, masterKey)
+        }
+    }
+
+    suspend fun restoreFromEncryptedLoginQr(
+        rawQrText: String,
+        masterPassword: String,
+        enableBiometric: Boolean
+    ): Result<SyncOperationResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val envelope = QrLoginCodec.parseEnvelope(rawQrText).getOrThrow()
+            val (payload, qrDerivedKey) = QrLoginCodec.decryptQrPayload(envelope, masterPassword).getOrThrow()
+
+            val cleanOwner = payload.owner.trim()
+            val cleanRepo = payload.repo.trim()
+            val cleanBranch = payload.branch.trim().ifBlank { "main" }
+            val cleanToken = payload.token.trim()
+            val authMethod = GitHubAuthMethod.fromName(payload.authMethod)
+
+            val auth = GitHubClientFactory.bearerHeader(cleanToken)
+            val metaResp = api.getFileContent(auth, cleanOwner, cleanRepo, VAULT_META_PATH, cleanBranch)
+            if (!metaResp.isSuccessful) {
+                when (metaResp.code()) {
+                    401 -> throw IllegalStateException(
+                        "The GitHub token inside this Login QR has expired or was revoked. Sign in with GitHub instead."
+                    )
+
+                    404 -> throw IllegalStateException(
+                        "Connected to @$cleanOwner/$cleanRepo, but no 'vault_meta.json' exists on branch '$cleanBranch'. Push from your original device first."
+                    )
+
+                    else -> throw IllegalStateException(formatHttpError(metaResp.code(), "Fetch vault_meta.json"))
+                }
+            }
+
+            val metaBody = metaResp.body()
+                ?: throw IllegalStateException("Empty vault_meta.json response.")
+            val metaJson = decodeGitHubBase64ToString(metaBody.content.orEmpty())
+            val remoteMeta = vaultRepository.parseVaultMeta(metaJson)
+                ?: throw IllegalStateException("Invalid vault_meta.json format.")
+
+            val activeKey = if (Aes256Crypto.verifyKeyAgainstMeta(qrDerivedKey, remoteMeta)) {
+                qrDerivedKey
+            } else if (remoteMeta.saltBase64 != envelope.s) {
+                val reDerived = Aes256Crypto.deriveKey(
+                    password = masterPassword.toCharArray(),
+                    salt = Aes256Crypto.decodeSalt(remoteMeta),
+                    iterations = remoteMeta.kdfIterations
+                )
+                if (Aes256Crypto.verifyKeyAgainstMeta(reDerived, remoteMeta)) {
+                    reDerived
+                } else {
+                    throw IllegalArgumentException(
+                        "Master Password on GitHub was changed after this QR was created. Generate a fresh Login QR from your active device."
+                    )
+                }
+            } else {
+                throw IllegalArgumentException(
+                    "This Login QR does not match the current vault key on GitHub. Generate a fresh Login QR from your active device."
+                )
+            }
+
+            vaultDao.clearAll()
+            preferences.saveVaultMeta(metaJson, sha = metaBody.sha)
+            preferences.saveGitHubConfig(
+                owner = cleanOwner,
+                repo = cleanRepo,
+                branch = cleanBranch,
+                pat = cleanToken,
+                authMethod = authMethod
+            )
+            if (!payload.oauthClientId.isNullOrBlank()) {
+                preferences.saveCustomOAuthClientId(payload.oauthClientId)
+            }
+            vaultRepository.setSessionKey(activeKey)
+
+            if (enableBiometric) {
+                vaultRepository.enableBiometricsForActiveSession()
+            } else {
+                vaultRepository.disableBiometrics()
+            }
+
+            pullFromGitHub { }.getOrThrow()
         }
     }
 

@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.DecryptedVaultItem
 import com.example.security.BiometricAvailability
+import com.example.ui.components.LoginQrDisplayDialog
 import com.example.ui.screens.AccountEditorDialog
 import com.example.ui.screens.AuthLockScreen
 import com.example.ui.screens.FileEditorDialog
@@ -93,11 +94,12 @@ fun ObsidianVaultApp(
         }
     }
 
-    // Clear active modal if vault locks
+    // Clear active modal & QR dialog if vault locks
     LaunchedEffect(vaultState.isUnlocked) {
         if (!vaultState.isUnlocked) {
             activeModal = ActiveModal.None
             currentTab = MainTab.VAULT
+            syncViewModel.clearLoginQrPayload()
         }
     }
 
@@ -117,6 +119,15 @@ fun ObsidianVaultApp(
                 },
                 onSaveCustomOAuthClientId = { clientId ->
                     vaultViewModel.saveCustomOAuthClientId(clientId)
+                },
+                onValidateScannedQr = { rawQr ->
+                    vaultViewModel.onLoginQrScanned(rawQr)
+                },
+                onRestoreFromScannedQr = { pwd, bio ->
+                    vaultViewModel.restoreFromScannedLoginQr(pwd, bio)
+                },
+                onClearScannedQr = {
+                    vaultViewModel.clearScannedLoginQr()
                 },
                 onCreateVault = { pwd, confirm, bio ->
                     vaultViewModel.createVault(pwd, confirm, bio)
@@ -260,23 +271,39 @@ fun ObsidianVaultApp(
                             onDisconnect = syncViewModel::disconnectRepo,
                             onManualPull = syncViewModel::manualPull,
                             onManualPush = syncViewModel::manualPush,
+                            onShowLoginQr = syncViewModel::generateEncryptedLoginQr,
                             onNotice = vaultViewModel::notifyMessage
                         )
 
                         MainTab.SECURITY -> SecurityScreen(
                             settings = vaultState.securitySettings,
+                            isGitHubConfigured = syncState.config.isConfigured,
                             biometricAvailability = biometricAvailability,
                             onRequestEnableBiometrics = onRequestEnableBiometrics,
                             onDisableBiometrics = vaultViewModel::disableBiometrics,
                             onToggleFlagSecure = vaultViewModel::setFlagSecure,
                             onSelectAutoLockMinutes = vaultViewModel::setAutoLockMinutes,
                             onChangeMasterPassword = vaultViewModel::changeMasterPassword,
+                            onShowLoginQr = syncViewModel::generateEncryptedLoginQr,
                             onLockNow = vaultViewModel::lockVaultNow
                         )
                     }
                 }
             }
         }
+    }
+
+    // Encrypted Login QR Modal
+    val qrPayload = syncState.loginQrPayload
+    if (!qrPayload.isNullOrBlank()) {
+        LoginQrDisplayDialog(
+            qrPayload = qrPayload,
+            repoLabel = "@${syncState.config.owner}/${syncState.config.repo} (${syncState.config.branch})",
+            onSavePng = { uri ->
+                syncViewModel.saveLoginQrCardPng(context, uri, qrPayload)
+            },
+            onDismiss = { syncViewModel.clearLoginQrPayload() }
+        )
     }
 
     // Active Detail & Editor Modals

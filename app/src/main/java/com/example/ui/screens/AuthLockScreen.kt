@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
@@ -84,6 +85,7 @@ import com.example.ui.components.GitHubDeviceWaitingPanel
 import com.example.ui.components.ObsidianCard
 import com.example.ui.components.ObsidianShieldEmblem
 import com.example.ui.components.PasswordStrengthMeter
+import com.example.ui.components.QrCodeScannerDialog
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SyncCyan
 import com.example.ui.theme.VaultEmerald
@@ -98,6 +100,9 @@ fun AuthLockScreen(
     onCancelGitHubLogin: () -> Unit,
     onCompleteOAuthSetup: (password: String, confirm: String, enableBiometric: Boolean) -> Unit,
     onSaveCustomOAuthClientId: (String) -> Unit,
+    onValidateScannedQr: (String) -> String?,
+    onRestoreFromScannedQr: (password: String, enableBiometric: Boolean) -> Unit,
+    onClearScannedQr: () -> Unit,
     onCreateVault: (password: String, confirm: String, enableBiometric: Boolean) -> Unit,
     onRestoreFromGitHub: (owner: String, repo: String, branch: String, pat: String, password: String, enableBiometric: Boolean) -> Unit,
     onUnlockWithPassword: (String) -> Unit,
@@ -176,6 +181,9 @@ fun AuthLockScreen(
                     onCancelGitHubLogin = onCancelGitHubLogin,
                     onCompleteOAuthSetup = onCompleteOAuthSetup,
                     onSaveCustomOAuthClientId = onSaveCustomOAuthClientId,
+                    onValidateScannedQr = onValidateScannedQr,
+                    onRestoreFromScannedQr = onRestoreFromScannedQr,
+                    onClearScannedQr = onClearScannedQr,
                     onCreateVault = onCreateVault,
                     onRestoreFromGitHub = onRestoreFromGitHub,
                     onClearError = onClearError,
@@ -363,18 +371,22 @@ private fun OnboardingVaultCard(
     onCancelGitHubLogin: () -> Unit,
     onCompleteOAuthSetup: (password: String, confirm: String, enableBiometric: Boolean) -> Unit,
     onSaveCustomOAuthClientId: (String) -> Unit,
+    onValidateScannedQr: (String) -> String?,
+    onRestoreFromScannedQr: (password: String, enableBiometric: Boolean) -> Unit,
+    onClearScannedQr: () -> Unit,
     onCreateVault: (password: String, confirm: String, enableBiometric: Boolean) -> Unit,
     onRestoreFromGitHub: (owner: String, repo: String, branch: String, pat: String, password: String, enableBiometric: Boolean) -> Unit,
     onClearError: () -> Unit,
     onNotice: (String) -> Unit
 ) {
-    var mode by rememberSaveable { mutableIntStateOf(0) } // 0 = GitHub Sign-In (Auto-Repo), 1 = Offline Vault
+    var mode by rememberSaveable { mutableIntStateOf(0) } // 0 = GitHub Sign-In / QR, 1 = Offline Vault
     var masterPassword by rememberSaveable { mutableStateOf("") }
     var confirmPassword by rememberSaveable { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var enableBiometric by rememberSaveable {
         mutableStateOf(biometricAvailability == BiometricAvailability.AVAILABLE)
     }
+    var showQrScanner by remember { mutableStateOf(false) }
 
     // Advanced Settings (collapsed by default)
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
@@ -384,6 +396,13 @@ private fun OnboardingVaultCard(
     var manualBranch by rememberSaveable { mutableStateOf("main") }
     var manualPat by rememberSaveable { mutableStateOf("") }
     var manualMasterPassword by rememberSaveable { mutableStateOf("") }
+
+    if (showQrScanner) {
+        QrCodeScannerDialog(
+            onValidateQr = onValidateScannedQr,
+            onDismiss = { showQrScanner = false }
+        )
+    }
 
     LaunchedEffect(uiState.gitHubConfig.customOAuthClientId) {
         if (customClientId.isBlank() && uiState.gitHubConfig.customOAuthClientId.isNotBlank()) {
@@ -409,7 +428,7 @@ private fun OnboardingVaultCard(
             shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
             modifier = Modifier.testTag("mode_github_signin")
         ) {
-            Text("GitHub Sign-In")
+            Text("GitHub / QR")
         }
         SegmentedButton(
             selected = mode == 1,
@@ -425,266 +444,426 @@ private fun OnboardingVaultCard(
     }
 
     if (mode == 0) {
-        // Mode 0: GitHub OAuth Device Flow + Auto-Repo (No manual Repo or PAT needed)
+        // Mode 0: Encrypted Login QR OR GitHub OAuth Device Flow + Auto-Repo (No manual Repo or PAT needed)
         ObsidianCard(
-            borderColor = if (uiState.oauthAuthState is GitHubDeviceAuthUiState.Ready) {
+            borderColor = if (uiState.hasScannedLoginQr || uiState.oauthAuthState is GitHubDeviceAuthUiState.Ready) {
                 VaultEmerald.copy(alpha = 0.55f)
             } else {
                 MaterialTheme.colorScheme.outline
             },
             modifier = Modifier.fillMaxWidth()
         ) {
-            when (val oauthState = uiState.oauthAuthState) {
-                is GitHubDeviceAuthUiState.Idle,
-                is GitHubDeviceAuthUiState.Error -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Filled.Cloud,
-                            contentDescription = null,
-                            tint = SyncCyan,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = stringResource(R.string.github_signin_title),
-                            style = MaterialTheme.typography.headlineSmall
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = stringResource(R.string.github_signin_subtitle),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    CryptoStatusPill(
-                        label = "AUTO PRIVATE REPO (${GitHubOAuthRepository.DEFAULT_VAULT_REPO}) · NO PAT",
-                        accent = SyncCyan
-                    )
-
-                    if (oauthState is GitHubDeviceAuthUiState.Error) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = oauthState.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                        if (oauthState.message.contains("Client ID", ignoreCase = true) && !showAdvanced) {
-                            TextButton(
-                                onClick = { showAdvanced = true },
-                                modifier = Modifier.padding(top = 4.dp)
-                            ) {
-                                Text("Open Advanced Settings to set Client ID")
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(18.dp))
-                    Button(
-                        onClick = { onStartGitHubLogin(null) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = VaultEmerald,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp)
-                            .testTag("oauth_sign_in_button"),
-                        shape = RoundedCornerShape(14.dp)
+            if (uiState.hasScannedLoginQr) {
+                // Encrypted Login QR scanned -> Ask ONLY for Master Password
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = VaultEmerald.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, VaultEmerald.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Cloud,
+                            imageVector = Icons.Filled.CheckCircle,
                             contentDescription = null,
+                            tint = VaultEmerald,
                             modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.github_signin_button),
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    }
-                }
-
-                is GitHubDeviceAuthUiState.RequestingCode -> {
-                    GitHubDeviceBusyPanel(
-                        title = "Connecting to GitHub…",
-                        subtitle = "Requesting a one-time Device Flow verification code.",
-                        onCancel = onCancelGitHubLogin
-                    )
-                }
-
-                is GitHubDeviceAuthUiState.WaitingForUser -> {
-                    GitHubDeviceWaitingPanel(
-                        state = oauthState,
-                        onCancel = onCancelGitHubLogin,
-                        onNotice = onNotice
-                    )
-                }
-
-                is GitHubDeviceAuthUiState.ProvisioningRepo -> {
-                    GitHubDeviceBusyPanel(
-                        title = "Preparing Private Repository…",
-                        subtitle = "Detecting your GitHub account and setting up '${GitHubOAuthRepository.DEFAULT_VAULT_REPO}' automatically."
-                    )
-                }
-
-                is GitHubDeviceAuthUiState.Ready -> {
-                    // Verified GitHub identity + auto-repo banner
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = VaultEmerald.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, VaultEmerald.copy(alpha = 0.4f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CheckCircle,
-                                contentDescription = null,
-                                tint = VaultEmerald,
-                                modifier = Modifier.size(20.dp)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Encrypted Login QR Ready",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = VaultEmerald
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "@${oauthState.owner}/${oauthState.repo}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = VaultEmerald
-                                )
-                                Text(
-                                    text = when {
-                                        oauthState.hasRemoteVault -> "Existing encrypted vault found · branch: ${oauthState.branch}"
-                                        oauthState.repoCreatedNow -> "New private repository created · branch: ${oauthState.branch}"
-                                        else -> "Private repository ready · branch: ${oauthState.branch}"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Text(
+                                text = "AES-256-GCM encrypted account credentials detected",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
+                }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "Unlock with Master Password",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Enter your Master Password to decrypt the Login QR and restore your vault directly from GitHub.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+
+                OutlinedTextField(
+                    value = masterPassword,
+                    onValueChange = { masterPassword = it; onClearError() },
+                    label = { Text(stringResource(R.string.master_password_label)) },
+                    singleLine = true,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (showPassword) "Hide password" else "Show password"
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { onRestoreFromScannedQr(masterPassword, enableBiometric) }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("qr_login_master_password_input"),
+                    shape = RoundedCornerShape(14.dp)
+                )
+
+                if (biometricAvailability == BiometricAvailability.AVAILABLE) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    BiometricSetupToggleRow(
+                        checked = enableBiometric,
+                        onCheckedChange = { enableBiometric = it }
+                    )
+                }
+
+                AnimatedVisibility(visible = !uiState.authError.isNullOrBlank()) {
                     Text(
-                        text = if (oauthState.hasRemoteVault) "Unlock Cloud Vault" else "Create Master Password",
-                        style = MaterialTheme.typography.headlineSmall
+                        text = uiState.authError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 12.dp)
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = if (oauthState.hasRemoteVault) {
-                            "Enter your Master Password to decrypt and sync your items from GitHub."
-                        } else {
-                            "Create a Master Password to encrypt your vault locally with AES-256-GCM before syncing."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
+                }
 
-                    OutlinedTextField(
-                        value = masterPassword,
-                        onValueChange = { masterPassword = it; onClearError() },
-                        label = { Text(stringResource(R.string.master_password_label)) },
-                        singleLine = true,
-                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showPassword = !showPassword }) {
-                                Icon(
-                                    imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = if (showPassword) "Hide password" else "Show password"
-                                )
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("oauth_master_password_input"),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-
-                    if (!oauthState.hasRemoteVault) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        PasswordStrengthMeter(strength = strength)
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OutlinedTextField(
-                            value = confirmPassword,
-                            onValueChange = { confirmPassword = it; onClearError() },
-                            label = { Text(stringResource(R.string.confirm_password_label)) },
-                            singleLine = true,
-                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("oauth_confirm_password_input"),
-                            shape = RoundedCornerShape(14.dp)
+                Spacer(modifier = Modifier.height(18.dp))
+                Button(
+                    onClick = { onRestoreFromScannedQr(masterPassword, enableBiometric) },
+                    enabled = !uiState.isAuthBusy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VaultEmerald,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("qr_login_submit_button"),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    if (uiState.isAuthBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
                         )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("Decrypting QR & Restoring…")
+                    } else {
+                        Icon(Icons.Filled.LockOpen, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Unlock & Restore via QR", style = MaterialTheme.typography.labelLarge)
                     }
+                }
 
-                    if (biometricAvailability == BiometricAvailability.AVAILABLE) {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        BiometricSetupToggleRow(
-                            checked = enableBiometric,
-                            onCheckedChange = { enableBiometric = it }
-                        )
-                    }
-
-                    AnimatedVisibility(visible = !uiState.authError.isNullOrBlank()) {
-                        Text(
-                            text = uiState.authError.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(top = 12.dp)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(18.dp))
-                    Button(
-                        onClick = {
-                            onCompleteOAuthSetup(masterPassword, confirmPassword, enableBiometric)
-                        },
-                        enabled = !uiState.isAuthBusy,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp)
-                            .testTag("oauth_complete_button"),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        if (uiState.isAuthBusy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
+                Spacer(modifier = Modifier.height(8.dp))
+                TextButton(
+                    onClick = {
+                        masterPassword = ""
+                        onClearScannedQr()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Back / Scan a different QR")
+                }
+            } else {
+                when (val oauthState = uiState.oauthAuthState) {
+                    is GitHubDeviceAuthUiState.Idle,
+                    is GitHubDeviceAuthUiState.Error -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.Cloud,
+                                contentDescription = null,
+                                tint = SyncCyan,
+                                modifier = Modifier.size(24.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
-                            Text(if (oauthState.hasRemoteVault) "Decrypting & Syncing…" else "Initializing Cloud Vault…")
-                        } else {
                             Text(
-                                text = if (oauthState.hasRemoteVault) "Unlock & Restore Vault" else "Create & Sync Vault",
+                                text = stringResource(R.string.github_signin_title),
+                                style = MaterialTheme.typography.headlineSmall
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(R.string.github_signin_subtitle),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        CryptoStatusPill(
+                            label = "AUTO PRIVATE REPO (${GitHubOAuthRepository.DEFAULT_VAULT_REPO}) · NO PAT",
+                            accent = SyncCyan
+                        )
+
+                        if (oauthState is GitHubDeviceAuthUiState.Error) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = oauthState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            if (oauthState.message.contains("Client ID", ignoreCase = true) && !showAdvanced) {
+                                TextButton(
+                                    onClick = { showAdvanced = true },
+                                    modifier = Modifier.padding(top = 4.dp)
+                                ) {
+                                    Text("Open Advanced Settings to set Client ID")
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(18.dp))
+                        Button(
+                            onClick = { onStartGitHubLogin(null) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = VaultEmerald,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(54.dp)
+                                .testTag("oauth_sign_in_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Cloud,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.github_signin_button),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                onClearError()
+                                showQrScanner = true
+                            },
+                            border = BorderStroke(1.dp, SyncCyan.copy(alpha = 0.65f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = SyncCyan),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("scan_login_qr_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.QrCodeScanner,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Scan Encrypted Login QR",
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
-                    TextButton(
-                        onClick = {
-                            masterPassword = ""
-                            confirmPassword = ""
-                            onCancelGitHubLogin()
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Switch GitHub account")
+                    is GitHubDeviceAuthUiState.RequestingCode -> {
+                        GitHubDeviceBusyPanel(
+                            title = "Connecting to GitHub…",
+                            subtitle = "Requesting a one-time Device Flow verification code.",
+                            onCancel = onCancelGitHubLogin
+                        )
+                    }
+
+                    is GitHubDeviceAuthUiState.WaitingForUser -> {
+                        GitHubDeviceWaitingPanel(
+                            state = oauthState,
+                            onCancel = onCancelGitHubLogin,
+                            onNotice = onNotice
+                        )
+                    }
+
+                    is GitHubDeviceAuthUiState.ProvisioningRepo -> {
+                        GitHubDeviceBusyPanel(
+                            title = "Preparing Private Repository…",
+                            subtitle = "Detecting your GitHub account and setting up '${GitHubOAuthRepository.DEFAULT_VAULT_REPO}' automatically."
+                        )
+                    }
+
+                    is GitHubDeviceAuthUiState.Ready -> {
+                        // Verified GitHub identity + auto-repo banner
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = VaultEmerald.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, VaultEmerald.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = VaultEmerald,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "@${oauthState.owner}/${oauthState.repo}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = VaultEmerald
+                                    )
+                                    Text(
+                                        text = when {
+                                            oauthState.hasRemoteVault -> "Existing encrypted vault found · branch: ${oauthState.branch}"
+                                            oauthState.repoCreatedNow -> "New private repository created · branch: ${oauthState.branch}"
+                                            else -> "Private repository ready · branch: ${oauthState.branch}"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = if (oauthState.hasRemoteVault) "Unlock Cloud Vault" else "Create Master Password",
+                            style = MaterialTheme.typography.headlineSmall
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (oauthState.hasRemoteVault) {
+                                "Enter your Master Password to decrypt and sync your items from GitHub."
+                            } else {
+                                "Create a Master Password to encrypt your vault locally with AES-256-GCM before syncing."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        OutlinedTextField(
+                            value = masterPassword,
+                            onValueChange = { masterPassword = it; onClearError() },
+                            label = { Text(stringResource(R.string.master_password_label)) },
+                            singleLine = true,
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showPassword = !showPassword }) {
+                                    Icon(
+                                        imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                        contentDescription = if (showPassword) "Hide password" else "Show password"
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("oauth_master_password_input"),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+
+                        if (!oauthState.hasRemoteVault) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            PasswordStrengthMeter(strength = strength)
+                            Spacer(modifier = Modifier.height(12.dp))
+                            OutlinedTextField(
+                                value = confirmPassword,
+                                onValueChange = { confirmPassword = it; onClearError() },
+                                label = { Text(stringResource(R.string.confirm_password_label)) },
+                                singleLine = true,
+                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("oauth_confirm_password_input"),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                        }
+
+                        if (biometricAvailability == BiometricAvailability.AVAILABLE) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            BiometricSetupToggleRow(
+                                checked = enableBiometric,
+                                onCheckedChange = { enableBiometric = it }
+                            )
+                        }
+
+                        AnimatedVisibility(visible = !uiState.authError.isNullOrBlank()) {
+                            Text(
+                                text = uiState.authError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(top = 12.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(18.dp))
+                        Button(
+                            onClick = {
+                                onCompleteOAuthSetup(masterPassword, confirmPassword, enableBiometric)
+                            },
+                            enabled = !uiState.isAuthBusy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(54.dp)
+                                .testTag("oauth_complete_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            if (uiState.isAuthBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(if (oauthState.hasRemoteVault) "Decrypting & Syncing…" else "Initializing Cloud Vault…")
+                            } else {
+                                Text(
+                                    text = if (oauthState.hasRemoteVault) "Unlock & Restore Vault" else "Create & Sync Vault",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        TextButton(
+                            onClick = {
+                                masterPassword = ""
+                                confirmPassword = ""
+                                onCancelGitHubLogin()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Switch GitHub account")
+                        }
                     }
                 }
             }
         }
 
         // Collapsible Advanced Settings (Manual Repo & PAT + OAuth Client ID Override)
-        if (uiState.oauthAuthState is GitHubDeviceAuthUiState.Idle ||
-            uiState.oauthAuthState is GitHubDeviceAuthUiState.Error
+        if (!uiState.hasScannedLoginQr &&
+            (uiState.oauthAuthState is GitHubDeviceAuthUiState.Idle ||
+                uiState.oauthAuthState is GitHubDeviceAuthUiState.Error)
         ) {
             Spacer(modifier = Modifier.height(12.dp))
             ObsidianCard(modifier = Modifier.fillMaxWidth()) {

@@ -54,6 +54,7 @@ data class VaultUiState(
     val gitHubConfig: GitHubRepoConfig = GitHubRepoConfig(),
     val oauthAuthState: GitHubDeviceAuthUiState = GitHubDeviceAuthUiState.Idle,
     val hasBuiltInOAuthClientId: Boolean = false,
+    val hasScannedLoginQr: Boolean = false,
     val allItems: List<DecryptedVaultItem> = emptyList(),
     val filteredItems: List<DecryptedVaultItem> = emptyList(),
     val searchQuery: String = "",
@@ -75,6 +76,7 @@ data class SyncUiState(
     val isConnectionError: Boolean = false,
     val oauthAuthState: GitHubDeviceAuthUiState = GitHubDeviceAuthUiState.Idle,
     val hasBuiltInOAuthClientId: Boolean = false,
+    val loginQrPayload: String? = null,
     val logs: List<SyncLogEntry> = emptyList()
 )
 

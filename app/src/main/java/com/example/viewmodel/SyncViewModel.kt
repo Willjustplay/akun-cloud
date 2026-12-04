@@ -1,5 +1,8 @@
 package com.example.viewmodel
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
@@ -8,7 +11,9 @@ import com.example.data.repository.GitHubOAuthRepository
 import com.example.data.repository.GitHubSyncRepository
 import com.example.data.repository.VaultRepository
 import com.example.security.GitHubAuthMethod
+import com.example.security.QrLoginCodec
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +24,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class SyncViewModel(
     private val vaultRepository: VaultRepository,
@@ -32,6 +38,7 @@ class SyncViewModel(
     private val _progressLabel = MutableStateFlow("")
     private val _connectionStatus = MutableStateFlow<Pair<String?, Boolean>>(null to false)
     private val _oauthAuthState = MutableStateFlow<GitHubDeviceAuthUiState>(GitHubDeviceAuthUiState.Idle)
+    private val _loginQrPayload = MutableStateFlow<String?>(null)
     private val _logs = MutableStateFlow<List<SyncLogEntry>>(emptyList())
 
     private var oauthJob: Job? = null
@@ -47,6 +54,7 @@ class SyncViewModel(
         _progressLabel,
         _connectionStatus,
         _oauthAuthState,
+        _loginQrPayload,
         _logs
     ) { values ->
         val config = values[0] as com.example.security.GitHubRepoConfig
@@ -57,8 +65,9 @@ class SyncViewModel(
         @Suppress("UNCHECKED_CAST")
         val connStatus = values[5] as Pair<String?, Boolean>
         val oauthState = values[6] as GitHubDeviceAuthUiState
+        val loginQr = values[7] as String?
         @Suppress("UNCHECKED_CAST")
-        val logs = values[7] as List<SyncLogEntry>
+        val logs = values[8] as List<SyncLogEntry>
 
         SyncUiState(
             config = config,
@@ -70,6 +79,7 @@ class SyncViewModel(
             isConnectionError = connStatus.second,
             oauthAuthState = oauthState,
             hasBuiltInOAuthClientId = defaultOAuthClientId.isNotBlank(),
+            loginQrPayload = loginQr,
             logs = logs
         )
     }.stateIn(
@@ -77,6 +87,51 @@ class SyncViewModel(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = SyncUiState(hasBuiltInOAuthClientId = defaultOAuthClientId.isNotBlank())
     )
+
+    fun generateEncryptedLoginQr() {
+        viewModelScope.launch {
+            syncRepository.generateEncryptedLoginQrPayload()
+                .onSuccess { qrPayload ->
+                    _loginQrPayload.value = qrPayload
+                    appendLog("QR READY", "Generated AES-256-GCM encrypted Login QR.", isError = false)
+                }
+                .onFailure { e ->
+                    val msg = e.message ?: "Unable to generate Login QR."
+                    appendLog("QR ERR", msg, isError = true)
+                    _snackbarEvents.tryEmit(msg)
+                }
+        }
+    }
+
+    fun clearLoginQrPayload() {
+        _loginQrPayload.value = null
+    }
+
+    fun saveLoginQrCardPng(context: Context, targetUri: Uri, qrPayload: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bitmap = QrLoginCodec.generateRecoveryCardBitmap(qrPayload)
+                    try {
+                        context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                                "Failed to encode QR PNG."
+                            }
+                            out.flush()
+                        } ?: throw IllegalStateException("Unable to open destination file.")
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+            }
+            result.onSuccess {
+                appendLog("QR SAVED", "Saved encrypted Login QR recovery card PNG.", isError = false)
+                _snackbarEvents.tryEmit("Encrypted Login QR saved as PNG.")
+            }.onFailure { e ->
+                _snackbarEvents.tryEmit(e.message ?: "Failed to save Login QR image.")
+            }
+        }
+    }
 
     fun saveCustomOAuthClientId(clientId: String) {
         viewModelScope.launch {
@@ -246,6 +301,7 @@ class SyncViewModel(
         oauthJob?.cancel()
         oauthJob = null
         _oauthAuthState.value = GitHubDeviceAuthUiState.Idle
+        _loginQrPayload.value = null
         viewModelScope.launch {
             vaultRepository.preferences.clearGitHubConfig()
             _connectionStatus.value = "Disconnected from GitHub repository." to false

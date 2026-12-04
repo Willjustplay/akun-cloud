@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Password
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Timer
@@ -61,12 +62,14 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 @Composable
 fun SecurityScreen(
     settings: SecuritySettings,
+    isGitHubConfigured: Boolean,
     biometricAvailability: BiometricAvailability,
     onRequestEnableBiometrics: () -> Unit,
     onDisableBiometrics: () -> Unit,
     onToggleFlagSecure: (Boolean) -> Unit,
     onSelectAutoLockMinutes: (Int) -> Unit,
     onChangeMasterPassword: (current: String, next: String, confirm: String, onDone: () -> Unit) -> Unit,
+    onShowLoginQr: () -> Unit,
     onLockNow: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -246,6 +249,24 @@ fun SecurityScreen(
 
             item(key = "actions") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = onShowLoginQr,
+                        enabled = isGitHubConfigured,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("security_show_login_qr_button"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(19.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            if (isGitHubConfigured) "Show Encrypted Login QR"
+                            else "Login QR (Connect GitHub in Sync Tab)"
+                        )
+                    }
+
                     OutlinedButton(
                         onClick = { showChangePasswordDialog = true },
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
