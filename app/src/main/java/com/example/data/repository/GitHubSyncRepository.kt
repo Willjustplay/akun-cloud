@@ -9,8 +9,10 @@ import com.example.data.remote.GitHubClientFactory
 import com.example.data.remote.GitHubDeleteContentRequest
 import com.example.data.remote.GitHubPutContentRequest
 import com.example.security.Aes256Crypto
+import com.example.security.GitHubAuthMethod
 import com.example.security.GitHubRepoConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
@@ -86,6 +88,96 @@ class GitHubSyncRepository(
         }
     }
 
+    suspend fun completeOAuthRestore(
+        provisioned: ProvisionedGitHubRepo,
+        masterPassword: String,
+        enableBiometric: Boolean
+    ): Result<SyncOperationResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(masterPassword.isNotBlank()) { "Enter your Master Password to decrypt your cloud vault." }
+
+            val auth = GitHubClientFactory.bearerHeader(provisioned.accessToken)
+            val (metaJson, metaSha) = if (!provisioned.remoteMetaJson.isNullOrBlank()) {
+                provisioned.remoteMetaJson to provisioned.remoteMetaSha
+            } else {
+                val metaResp = api.getFileContent(
+                    authHeader = auth,
+                    owner = provisioned.owner,
+                    repo = provisioned.repo,
+                    path = VAULT_META_PATH,
+                    ref = provisioned.branch
+                )
+                if (!metaResp.isSuccessful) {
+                    throw IllegalStateException(formatHttpError(metaResp.code(), "Fetch vault_meta.json"))
+                }
+                val metaBody = metaResp.body()
+                    ?: throw IllegalStateException("Empty vault_meta.json response.")
+                decodeGitHubBase64ToString(metaBody.content.orEmpty()) to metaBody.sha
+            }
+
+            val meta = vaultRepository.parseVaultMeta(metaJson)
+                ?: throw IllegalStateException("Invalid vault_meta.json format.")
+
+            val derivedKey = Aes256Crypto.deriveKey(
+                password = masterPassword.toCharArray(),
+                salt = Aes256Crypto.decodeSalt(meta),
+                iterations = meta.kdfIterations
+            )
+            if (!Aes256Crypto.verifyKeyAgainstMeta(derivedKey, meta)) {
+                throw IllegalArgumentException("Incorrect Master Password for @${provisioned.owner}/${provisioned.repo}.")
+            }
+
+            vaultDao.clearAll()
+            preferences.saveVaultMeta(metaJson, sha = metaSha)
+            preferences.saveGitHubConfig(
+                owner = provisioned.owner,
+                repo = provisioned.repo,
+                branch = provisioned.branch,
+                pat = provisioned.accessToken,
+                authMethod = GitHubAuthMethod.OAUTH_AUTO
+            )
+            vaultRepository.setSessionKey(derivedKey)
+
+            if (enableBiometric) {
+                vaultRepository.enableBiometricsForActiveSession()
+            } else {
+                vaultRepository.disableBiometrics()
+            }
+
+            pullFromGitHub { }.getOrThrow()
+        }
+    }
+
+    suspend fun completeOAuthNewVault(
+        provisioned: ProvisionedGitHubRepo,
+        masterPassword: String,
+        enableBiometric: Boolean
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            vaultRepository.initializeNewVault(masterPassword, enableBiometric).getOrThrow()
+            preferences.saveGitHubConfig(
+                owner = provisioned.owner,
+                repo = provisioned.repo,
+                branch = provisioned.branch,
+                pat = provisioned.accessToken,
+                authMethod = GitHubAuthMethod.OAUTH_AUTO
+            )
+
+            // Initialize vault_meta.json on GitHub immediately (with 1 brief retry if auto_init just finished)
+            var pushResult = pushToGitHub { }
+            if (pushResult.isFailure && provisioned.repoCreatedNow) {
+                delay(900L)
+                pushResult = pushToGitHub { }
+            }
+
+            if (pushResult.isSuccess) {
+                "Vault created & synced to @${provisioned.owner}/${provisioned.repo}."
+            } else {
+                "Vault created & connected to @${provisioned.owner}/${provisioned.repo}. Tap Push in Sync tab to finish initial upload."
+            }
+        }
+    }
+
     suspend fun restoreFromGitHub(
         owner: String,
         repo: String,
@@ -131,7 +223,13 @@ class GitHubSyncRepository(
 
             vaultDao.clearAll()
             preferences.saveVaultMeta(metaJson, sha = metaBody.sha)
-            preferences.saveGitHubConfig(cleanOwner, cleanRepo, cleanBranch, cleanPat)
+            preferences.saveGitHubConfig(
+                owner = cleanOwner,
+                repo = cleanRepo,
+                branch = cleanBranch,
+                pat = cleanPat,
+                authMethod = GitHubAuthMethod.MANUAL_PAT
+            )
             vaultRepository.setSessionKey(derivedKey)
 
             if (enableBiometric) {
@@ -143,6 +241,7 @@ class GitHubSyncRepository(
             pullFromGitHub { }.getOrThrow()
         }
     }
+
 
     suspend fun pullFromGitHub(
         onProgress: (String) -> Unit

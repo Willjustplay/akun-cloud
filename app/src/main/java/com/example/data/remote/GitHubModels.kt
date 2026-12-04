@@ -101,3 +101,41 @@ data class GitHubDeleteContentRequest(
     val sha: String,
     val branch: String
 )
+
+@JsonClass(generateAdapter = true)
+data class GitHubUserResponse(
+    val id: Long = 0,
+    val login: String = "",
+    val name: String? = null,
+    @Json(name = "avatar_url") val avatarUrl: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubCreateRepoRequest(
+    val name: String,
+    val description: String = "ObsidianVault encrypted cloud database (AES-256-GCM)",
+    val private: Boolean = true,
+    @Json(name = "auto_init") val autoInit: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubDeviceCodeResponse(
+    @Json(name = "device_code") val deviceCode: String? = null,
+    @Json(name = "user_code") val userCode: String? = null,
+    @Json(name = "verification_uri") val verificationUri: String? = null,
+    @Json(name = "expires_in") val expiresIn: Int = 900,
+    val interval: Int = 5,
+    val error: String? = null,
+    @Json(name = "error_description") val errorDescription: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubOAuthTokenResponse(
+    @Json(name = "access_token") val accessToken: String? = null,
+    @Json(name = "token_type") val tokenType: String? = null,
+    val scope: String? = null,
+    val error: String? = null,
+    @Json(name = "error_description") val errorDescription: String? = null,
+    val interval: Int? = null
+)
+

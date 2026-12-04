@@ -30,6 +30,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.VaultDatabase
 import com.example.data.remote.GitHubClientFactory
+import com.example.data.repository.GitHubOAuthRepository
 import com.example.data.repository.GitHubSyncRepository
 import com.example.data.repository.VaultRepository
 import com.example.security.BiometricHelper
@@ -61,15 +62,21 @@ class MainActivity : FragmentActivity() {
             val preferences = VaultPreferences(applicationContext, keystoreManager)
             val vaultRepository = VaultRepository(database.vaultDao(), preferences, keystoreManager)
             val gitHubApi = GitHubClientFactory.createApi()
+            val gitHubOAuthApi = GitHubClientFactory.createOAuthApi()
             val syncRepository = GitHubSyncRepository(gitHubApi, vaultRepository)
+            val oauthRepository = GitHubOAuthRepository(
+                api = gitHubApi,
+                oauthApi = gitHubOAuthApi,
+                parseVaultMeta = vaultRepository::parseVaultMeta
+            )
 
             val factory = object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T = when {
                     modelClass.isAssignableFrom(VaultViewModel::class.java) ->
-                        VaultViewModel(vaultRepository, syncRepository) as T
+                        VaultViewModel(vaultRepository, syncRepository, oauthRepository) as T
                     modelClass.isAssignableFrom(SyncViewModel::class.java) ->
-                        SyncViewModel(vaultRepository, syncRepository) as T
+                        SyncViewModel(vaultRepository, syncRepository, oauthRepository) as T
                     modelClass.isAssignableFrom(GeneratorViewModel::class.java) ->
                         GeneratorViewModel() as T
                     else -> throw IllegalArgumentException("Unknown ViewModel: ${modelClass.name}")

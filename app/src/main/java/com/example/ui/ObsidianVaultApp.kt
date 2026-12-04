@@ -102,21 +102,42 @@ fun ObsidianVaultApp(
     }
 
     if (!vaultState.isUnlocked) {
-        AuthLockScreen(
-            uiState = vaultState,
-            biometricAvailability = biometricAvailability,
-            onCreateVault = { pwd, confirm, bio ->
-                vaultViewModel.createVault(pwd, confirm, bio)
-            },
-            onRestoreFromGitHub = { owner, repo, branch, pat, pwd, bio ->
-                vaultViewModel.restoreVaultFromGitHub(owner, repo, branch, pat, pwd, bio)
-            },
-            onUnlockWithPassword = { pwd ->
-                vaultViewModel.unlockWithMasterPassword(pwd)
-            },
-            onRequestBiometricUnlock = onRequestBiometricUnlock,
-            onClearError = { vaultViewModel.clearAuthError() }
-        )
+        Box(modifier = Modifier.fillMaxSize()) {
+            AuthLockScreen(
+                uiState = vaultState,
+                biometricAvailability = biometricAvailability,
+                onStartGitHubLogin = { clientId ->
+                    vaultViewModel.startGitHubDeviceLogin(clientId)
+                },
+                onCancelGitHubLogin = {
+                    vaultViewModel.cancelGitHubDeviceLogin()
+                },
+                onCompleteOAuthSetup = { pwd, confirm, bio ->
+                    vaultViewModel.completeOAuthVaultSetup(pwd, confirm, bio)
+                },
+                onSaveCustomOAuthClientId = { clientId ->
+                    vaultViewModel.saveCustomOAuthClientId(clientId)
+                },
+                onCreateVault = { pwd, confirm, bio ->
+                    vaultViewModel.createVault(pwd, confirm, bio)
+                },
+                onRestoreFromGitHub = { owner, repo, branch, pat, pwd, bio ->
+                    vaultViewModel.restoreVaultFromGitHub(owner, repo, branch, pat, pwd, bio)
+                },
+                onUnlockWithPassword = { pwd ->
+                    vaultViewModel.unlockWithMasterPassword(pwd)
+                },
+                onRequestBiometricUnlock = onRequestBiometricUnlock,
+                onClearError = { vaultViewModel.clearAuthError() },
+                onNotice = { msg -> vaultViewModel.notifyMessage(msg) }
+            )
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(androidx.compose.ui.Alignment.BottomCenter)
+                    .padding(bottom = 16.dp)
+            )
+        }
         return
     }
 
@@ -231,11 +252,15 @@ fun ObsidianVaultApp(
                             accountCount = vaultState.accountCount,
                             noteCount = vaultState.noteCount,
                             fileCount = vaultState.fileCount,
+                            onStartGitHubConnect = syncViewModel::startGitHubDeviceConnect,
+                            onCancelGitHubConnect = syncViewModel::cancelGitHubDeviceConnect,
+                            onSaveCustomOAuthClientId = syncViewModel::saveCustomOAuthClientId,
                             onTestConnection = syncViewModel::testConnection,
                             onSaveConfig = syncViewModel::saveConfig,
                             onDisconnect = syncViewModel::disconnectRepo,
                             onManualPull = syncViewModel::manualPull,
-                            onManualPush = syncViewModel::manualPush
+                            onManualPush = syncViewModel::manualPush,
+                            onNotice = vaultViewModel::notifyMessage
                         )
 
                         MainTab.SECURITY -> SecurityScreen(

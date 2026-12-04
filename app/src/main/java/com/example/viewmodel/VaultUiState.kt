@@ -22,12 +22,38 @@ enum class MainTab(val route: String, val label: String) {
     SECURITY("security", "Security")
 }
 
+sealed interface GitHubDeviceAuthUiState {
+    data object Idle : GitHubDeviceAuthUiState
+    data object RequestingCode : GitHubDeviceAuthUiState
+    data class WaitingForUser(
+        val userCode: String,
+        val verificationUri: String,
+        val expiresAtMillis: Long,
+        val intervalSeconds: Int
+    ) : GitHubDeviceAuthUiState
+
+    data object ProvisioningRepo : GitHubDeviceAuthUiState
+    data class Ready(
+        val owner: String,
+        val repo: String,
+        val branch: String,
+        val isPrivate: Boolean,
+        val repoCreatedNow: Boolean,
+        val hasRemoteVault: Boolean
+    ) : GitHubDeviceAuthUiState
+
+    data class Error(val message: String) : GitHubDeviceAuthUiState
+}
+
 data class VaultUiState(
     val isInitialized: Boolean = false,
     val isUnlocked: Boolean = false,
     val isAuthBusy: Boolean = false,
     val authError: String? = null,
     val securitySettings: SecuritySettings = SecuritySettings(),
+    val gitHubConfig: GitHubRepoConfig = GitHubRepoConfig(),
+    val oauthAuthState: GitHubDeviceAuthUiState = GitHubDeviceAuthUiState.Idle,
+    val hasBuiltInOAuthClientId: Boolean = false,
     val allItems: List<DecryptedVaultItem> = emptyList(),
     val filteredItems: List<DecryptedVaultItem> = emptyList(),
     val searchQuery: String = "",
@@ -47,6 +73,8 @@ data class SyncUiState(
     val syncProgressLabel: String = "",
     val connectionMessage: String? = null,
     val isConnectionError: Boolean = false,
+    val oauthAuthState: GitHubDeviceAuthUiState = GitHubDeviceAuthUiState.Idle,
+    val hasBuiltInOAuthClientId: Boolean = false,
     val logs: List<SyncLogEntry> = emptyList()
 )
 

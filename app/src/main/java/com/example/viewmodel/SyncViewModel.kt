@@ -2,9 +2,14 @@ package com.example.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.model.SyncLogEntry
+import com.example.data.repository.GitHubOAuthRepository
 import com.example.data.repository.GitHubSyncRepository
 import com.example.data.repository.VaultRepository
+import com.example.security.GitHubAuthMethod
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -17,14 +22,19 @@ import kotlinx.coroutines.launch
 
 class SyncViewModel(
     private val vaultRepository: VaultRepository,
-    private val syncRepository: GitHubSyncRepository
+    private val syncRepository: GitHubSyncRepository,
+    private val oauthRepository: GitHubOAuthRepository,
+    private val defaultOAuthClientId: String = BuildConfig.GITHUB_OAUTH_CLIENT_ID
 ) : ViewModel() {
 
     private val _isTesting = MutableStateFlow(false)
     private val _isSyncing = MutableStateFlow(false)
     private val _progressLabel = MutableStateFlow("")
     private val _connectionStatus = MutableStateFlow<Pair<String?, Boolean>>(null to false)
+    private val _oauthAuthState = MutableStateFlow<GitHubDeviceAuthUiState>(GitHubDeviceAuthUiState.Idle)
     private val _logs = MutableStateFlow<List<SyncLogEntry>>(emptyList())
+
+    private var oauthJob: Job? = null
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
@@ -36,6 +46,7 @@ class SyncViewModel(
         _isSyncing,
         _progressLabel,
         _connectionStatus,
+        _oauthAuthState,
         _logs
     ) { values ->
         val config = values[0] as com.example.security.GitHubRepoConfig
@@ -45,8 +56,9 @@ class SyncViewModel(
         val progress = values[4] as String
         @Suppress("UNCHECKED_CAST")
         val connStatus = values[5] as Pair<String?, Boolean>
+        val oauthState = values[6] as GitHubDeviceAuthUiState
         @Suppress("UNCHECKED_CAST")
-        val logs = values[6] as List<SyncLogEntry>
+        val logs = values[7] as List<SyncLogEntry>
 
         SyncUiState(
             config = config,
@@ -56,13 +68,131 @@ class SyncViewModel(
             syncProgressLabel = progress,
             connectionMessage = connStatus.first,
             isConnectionError = connStatus.second,
+            oauthAuthState = oauthState,
+            hasBuiltInOAuthClientId = defaultOAuthClientId.isNotBlank(),
             logs = logs
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = SyncUiState()
+        initialValue = SyncUiState(hasBuiltInOAuthClientId = defaultOAuthClientId.isNotBlank())
     )
+
+    fun saveCustomOAuthClientId(clientId: String) {
+        viewModelScope.launch {
+            vaultRepository.preferences.saveCustomOAuthClientId(clientId)
+            val msg = if (clientId.isBlank()) {
+                "Cleared custom GitHub OAuth Client ID."
+            } else {
+                "Saved GitHub OAuth Client ID for Device Flow."
+            }
+            if (_oauthAuthState.value is GitHubDeviceAuthUiState.Error) {
+                _oauthAuthState.value = GitHubDeviceAuthUiState.Idle
+            }
+            _connectionStatus.value = msg to false
+            appendLog("OAUTH CFG", msg, isError = false)
+            _snackbarEvents.tryEmit(msg)
+        }
+    }
+
+    fun startGitHubDeviceConnect(clientIdOverride: String? = null) {
+        oauthJob?.cancel()
+        _connectionStatus.value = null to false
+
+        oauthJob = viewModelScope.launch {
+            try {
+                val overrideTrimmed = clientIdOverride?.trim().orEmpty()
+                if (overrideTrimmed.isNotBlank()) {
+                    vaultRepository.preferences.saveCustomOAuthClientId(overrideTrimmed)
+                }
+
+                val effectiveClientId = overrideTrimmed.ifBlank {
+                    vaultRepository.preferences.getEffectiveOAuthClientId(defaultOAuthClientId)
+                }
+                if (effectiveClientId.isBlank()) {
+                    val msg = "GitHub OAuth Client ID is not configured. Set GITHUB_OAUTH_CLIENT_ID in .env or enter it under Advanced Settings below."
+                    _oauthAuthState.value = GitHubDeviceAuthUiState.Error(msg)
+                    appendLog("OAUTH ERR", msg, isError = true)
+                    return@launch
+                }
+
+                _oauthAuthState.value = GitHubDeviceAuthUiState.RequestingCode
+                val challenge = oauthRepository.requestDeviceCode(effectiveClientId).getOrElse { e ->
+                    val msg = e.message ?: "Could not request GitHub verification code."
+                    _oauthAuthState.value = GitHubDeviceAuthUiState.Error(msg)
+                    appendLog("OAUTH ERR", msg, isError = true)
+                    return@launch
+                }
+
+                _oauthAuthState.value = GitHubDeviceAuthUiState.WaitingForUser(
+                    userCode = challenge.userCode,
+                    verificationUri = challenge.verificationUri,
+                    expiresAtMillis = challenge.expiresAtMillis,
+                    intervalSeconds = challenge.intervalSeconds
+                )
+                appendLog("OAUTH", "Device code ready (${challenge.userCode}). Waiting for GitHub sign-in…", isError = false)
+
+                val token = oauthRepository.pollForAccessToken(
+                    clientId = effectiveClientId,
+                    challenge = challenge,
+                    onIntervalUpdated = { newInterval ->
+                        val current = _oauthAuthState.value
+                        if (current is GitHubDeviceAuthUiState.WaitingForUser) {
+                            _oauthAuthState.value = current.copy(intervalSeconds = newInterval)
+                        }
+                    }
+                ).getOrElse { e ->
+                    val msg = e.message ?: "GitHub authorization did not complete."
+                    _oauthAuthState.value = GitHubDeviceAuthUiState.Error(msg)
+                    appendLog("OAUTH ERR", msg, isError = true)
+                    return@launch
+                }
+
+                _oauthAuthState.value = GitHubDeviceAuthUiState.ProvisioningRepo
+                val provisioned = oauthRepository.provisionAutoVaultRepository(token).getOrElse { e ->
+                    val msg = e.message ?: "Failed to set up automatic vault repository."
+                    _oauthAuthState.value = GitHubDeviceAuthUiState.Error(msg)
+                    appendLog("AUTO-REPO ERR", msg, isError = true)
+                    return@launch
+                }
+
+                vaultRepository.preferences.saveGitHubConfig(
+                    owner = provisioned.owner,
+                    repo = provisioned.repo,
+                    branch = provisioned.branch,
+                    pat = provisioned.accessToken,
+                    authMethod = GitHubAuthMethod.OAUTH_AUTO
+                )
+
+                val statusMsg = when {
+                    provisioned.repoCreatedNow ->
+                        "Created private repo @${provisioned.owner}/${provisioned.repo}. Tap Push to back up your vault."
+
+                    provisioned.hasRemoteVault ->
+                        "Connected to @${provisioned.owner}/${provisioned.repo} (existing vault found). Tap Pull to sync."
+
+                    else ->
+                        "Connected to @${provisioned.owner}/${provisioned.repo}. Tap Push to initialize cloud vault."
+                }
+                _oauthAuthState.value = GitHubDeviceAuthUiState.Idle
+                _connectionStatus.value = statusMsg to false
+                appendLog("OAUTH OK", statusMsg, isError = false)
+                _snackbarEvents.tryEmit(statusMsg)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val msg = e.message ?: "GitHub connection failed."
+                _oauthAuthState.value = GitHubDeviceAuthUiState.Error(msg)
+                appendLog("OAUTH ERR", msg, isError = true)
+            }
+        }
+    }
+
+    fun cancelGitHubDeviceConnect() {
+        oauthJob?.cancel()
+        oauthJob = null
+        _oauthAuthState.value = GitHubDeviceAuthUiState.Idle
+    }
 
     fun testConnection(owner: String, repo: String, branch: String, patInput: String) {
         viewModelScope.launch {
@@ -102,7 +232,8 @@ class SyncViewModel(
                 owner = owner,
                 repo = repo,
                 branch = branch.ifBlank { "main" },
-                pat = patInput.ifBlank { null }
+                pat = patInput.ifBlank { null },
+                authMethod = GitHubAuthMethod.MANUAL_PAT
             )
             val msg = "Saved ${owner.trim()}/${repo.trim()} (${branch.ifBlank { "main" }}). Token sealed in Android Keystore."
             _connectionStatus.value = msg to false
@@ -112,6 +243,9 @@ class SyncViewModel(
     }
 
     fun disconnectRepo() {
+        oauthJob?.cancel()
+        oauthJob = null
+        _oauthAuthState.value = GitHubDeviceAuthUiState.Idle
         viewModelScope.launch {
             vaultRepository.preferences.clearGitHubConfig()
             _connectionStatus.value = "Disconnected from GitHub repository." to false
@@ -162,8 +296,14 @@ class SyncViewModel(
         }
     }
 
+    override fun onCleared() {
+        super.onCleared()
+        oauthJob?.cancel()
+    }
+
     private fun appendLog(action: String, detail: String, isError: Boolean) {
         val entry = SyncLogEntry(action = action, detail = detail, isError = isError)
         _logs.value = (listOf(entry) + _logs.value).take(25)
     }
 }
+

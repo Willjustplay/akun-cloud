@@ -17,11 +17,23 @@ private val Context.vaultDataStore: DataStore<Preferences> by preferencesDataSto
     name = "obsidian_vault_prefs"
 )
 
+enum class GitHubAuthMethod(val label: String) {
+    OAUTH_AUTO("GitHub OAuth · Auto-Repo"),
+    MANUAL_PAT("Manual PAT");
+
+    companion object {
+        fun fromName(value: String?): GitHubAuthMethod =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: MANUAL_PAT
+    }
+}
+
 data class GitHubRepoConfig(
     val owner: String = "",
     val repo: String = "",
     val branch: String = "main",
     val hasToken: Boolean = false,
+    val authMethod: GitHubAuthMethod = GitHubAuthMethod.MANUAL_PAT,
+    val customOAuthClientId: String = "",
     val lastSyncTimestamp: Long = 0L,
     val lastSyncSummary: String = ""
 ) {
@@ -55,6 +67,8 @@ class VaultPreferences(
         private val KEY_GH_BRANCH = stringPreferencesKey("gh_branch")
         private val KEY_GH_PAT_IV = stringPreferencesKey("gh_pat_iv")
         private val KEY_GH_PAT_CT = stringPreferencesKey("gh_pat_ct")
+        private val KEY_GH_AUTH_METHOD = stringPreferencesKey("gh_auth_method")
+        private val KEY_GH_OAUTH_CLIENT_ID = stringPreferencesKey("gh_oauth_client_id")
         private val KEY_GH_LAST_SYNC = longPreferencesKey("gh_last_sync")
         private val KEY_GH_LAST_SUMMARY = stringPreferencesKey("gh_last_summary")
     }
@@ -74,6 +88,8 @@ class VaultPreferences(
             repo = prefs[KEY_GH_REPO].orEmpty(),
             branch = prefs[KEY_GH_BRANCH].orEmpty().ifBlank { "main" },
             hasToken = !prefs[KEY_GH_PAT_CT].isNullOrBlank() && !prefs[KEY_GH_PAT_IV].isNullOrBlank(),
+            authMethod = GitHubAuthMethod.fromName(prefs[KEY_GH_AUTH_METHOD]),
+            customOAuthClientId = prefs[KEY_GH_OAUTH_CLIENT_ID].orEmpty(),
             lastSyncTimestamp = prefs[KEY_GH_LAST_SYNC] ?: 0L,
             lastSyncSummary = prefs[KEY_GH_LAST_SUMMARY].orEmpty()
         )
@@ -145,18 +161,36 @@ class VaultPreferences(
         owner: String,
         repo: String,
         branch: String,
-        pat: String?
+        pat: String?,
+        authMethod: GitHubAuthMethod = GitHubAuthMethod.MANUAL_PAT
     ) {
         val sealedPat = if (!pat.isNullOrBlank()) keystoreManager.encryptPat(pat.trim()) else null
         context.vaultDataStore.edit { prefs ->
             prefs[KEY_GH_OWNER] = owner.trim()
             prefs[KEY_GH_REPO] = repo.trim()
             prefs[KEY_GH_BRANCH] = branch.trim().ifBlank { "main" }
+            prefs[KEY_GH_AUTH_METHOD] = authMethod.name
             if (sealedPat != null) {
                 prefs[KEY_GH_PAT_IV] = sealedPat.ivBase64
                 prefs[KEY_GH_PAT_CT] = sealedPat.ciphertextBase64
             }
         }
+    }
+
+    suspend fun saveCustomOAuthClientId(clientId: String) {
+        val clean = clientId.trim()
+        context.vaultDataStore.edit { prefs ->
+            if (clean.isEmpty()) {
+                prefs.remove(KEY_GH_OAUTH_CLIENT_ID)
+            } else {
+                prefs[KEY_GH_OAUTH_CLIENT_ID] = clean
+            }
+        }
+    }
+
+    suspend fun getEffectiveOAuthClientId(defaultClientId: String): String {
+        val custom = context.vaultDataStore.data.first()[KEY_GH_OAUTH_CLIENT_ID].orEmpty().trim()
+        return custom.ifBlank { defaultClientId.trim() }
     }
 
     suspend fun getDecryptedGitHubPat(): String? {
@@ -178,6 +212,7 @@ class VaultPreferences(
             prefs.remove(KEY_GH_BRANCH)
             prefs.remove(KEY_GH_PAT_IV)
             prefs.remove(KEY_GH_PAT_CT)
+            prefs.remove(KEY_GH_AUTH_METHOD)
             prefs.remove(KEY_GH_LAST_SYNC)
             prefs.remove(KEY_GH_LAST_SUMMARY)
             prefs.remove(KEY_VAULT_META_SHA)
@@ -191,3 +226,4 @@ class VaultPreferences(
         }
     }
 }
+

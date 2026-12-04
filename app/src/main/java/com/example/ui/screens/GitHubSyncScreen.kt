@@ -21,12 +21,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LinkOff
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -60,7 +63,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.repository.GitHubOAuthRepository
 import com.example.ui.components.CryptoStatusPill
+import com.example.ui.components.GitHubDeviceBusyPanel
+import com.example.ui.components.GitHubDeviceWaitingPanel
 import com.example.ui.components.ObsidianCard
 import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.DangerCrimson
@@ -70,6 +76,7 @@ import com.example.ui.theme.NoteViolet
 import com.example.ui.theme.SyncCyan
 import com.example.ui.theme.VaultEmerald
 import com.example.ui.theme.WarningAmber
+import com.example.viewmodel.GitHubDeviceAuthUiState
 import com.example.viewmodel.SyncUiState
 
 @Composable
@@ -78,11 +85,15 @@ fun GitHubSyncScreen(
     accountCount: Int,
     noteCount: Int,
     fileCount: Int,
+    onStartGitHubConnect: (clientIdOverride: String?) -> Unit,
+    onCancelGitHubConnect: () -> Unit,
+    onSaveCustomOAuthClientId: (String) -> Unit,
     onTestConnection: (owner: String, repo: String, branch: String, pat: String) -> Unit,
     onSaveConfig: (owner: String, repo: String, branch: String, pat: String) -> Unit,
     onDisconnect: () -> Unit,
     onManualPull: () -> Unit,
     onManualPush: () -> Unit,
+    onNotice: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var owner by rememberSaveable { mutableStateOf(uiState.config.owner) }
@@ -90,12 +101,21 @@ fun GitHubSyncScreen(
     var branch by rememberSaveable { mutableStateOf(uiState.config.branch) }
     var pat by rememberSaveable { mutableStateOf("") }
     var showPat by rememberSaveable { mutableStateOf(false) }
-    var showConfigEditor by rememberSaveable { mutableStateOf(!uiState.config.isConfigured) }
+    var customClientId by rememberSaveable { mutableStateOf(uiState.config.customOAuthClientId) }
+    var showAdvancedSettings by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(uiState.config.owner, uiState.config.repo, uiState.config.branch) {
+    LaunchedEffect(
+        uiState.config.owner,
+        uiState.config.repo,
+        uiState.config.branch,
+        uiState.config.customOAuthClientId
+    ) {
         if (owner.isBlank() && uiState.config.owner.isNotBlank()) owner = uiState.config.owner
         if (repo.isBlank() && uiState.config.repo.isNotBlank()) repo = uiState.config.repo
         if (uiState.config.branch.isNotBlank()) branch = uiState.config.branch
+        if (customClientId.isBlank() && uiState.config.customOAuthClientId.isNotBlank()) {
+            customClientId = uiState.config.customOAuthClientId
+        }
     }
 
     Box(
@@ -117,147 +137,237 @@ fun GitHubSyncScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     CryptoStatusPill(
-                        label = "MANUAL PUSH & PULL · ZERO-KNOWLEDGE BLOBS",
+                        label = "AUTO-REPO · ZERO-KNOWLEDGE BLOBS",
                         accent = SyncCyan
                     )
                 }
             }
 
-            // Active Connection & Manual Push/Pull Controls
+            // Primary Card: Active Sync Controls OR Zero-Config GitHub OAuth Sign-In
             item(key = "sync_actions") {
                 ObsidianCard(
                     borderColor = if (uiState.config.isConfigured) SyncCyan.copy(alpha = 0.45f)
                     else MaterialTheme.colorScheme.outline,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    if (uiState.config.isConfigured) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = if (uiState.config.isConfigured) Icons.Filled.CheckCircle else Icons.Filled.Storage,
-                                contentDescription = null,
-                                tint = if (uiState.config.isConfigured) VaultEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    text = if (uiState.config.isConfigured) {
-                                        "${uiState.config.owner}/${uiState.config.repo}"
-                                    } else {
-                                        "No Repository Connected"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontFamily = if (uiState.config.isConfigured) JetBrainsMonoFontFamily else MaterialTheme.typography.titleMedium.fontFamily
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = VaultEmerald,
+                                    modifier = Modifier.size(22.dp)
                                 )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = "@${uiState.config.owner}/${uiState.config.repo}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontFamily = JetBrainsMonoFontFamily
+                                    )
+                                    Text(
+                                        text = "${uiState.config.authMethod.label} · branch: ${uiState.config.branch}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "Last sync: ${formatTimestamp(uiState.config.lastSyncTimestamp)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    onDisconnect()
+                                    owner = ""
+                                    repo = ""
+                                    branch = "main"
+                                    pat = ""
+                                },
+                                colors = ButtonDefaults.textButtonColors(contentColor = DangerCrimson),
+                                modifier = Modifier.testTag("sync_disconnect_button")
+                            ) {
+                                Icon(Icons.Filled.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Disconnect")
+                            }
+                        }
+
+                        if (uiState.config.lastSyncSummary.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = uiState.config.lastSyncSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        // Pending changes strip
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.background)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceAround
+                        ) {
+                            PendingMetric("To Push", uiState.pendingCounts.toPush, WarningAmber)
+                            PendingMetric("To Delete", uiState.pendingCounts.toDelete, DangerCrimson)
+                            PendingMetric("Conflicts", uiState.pendingCounts.conflicts, DangerCrimson)
+                        }
+
+                        AnimatedVisibility(visible = uiState.isSyncing) {
+                            Column(modifier = Modifier.padding(top = 14.dp)) {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(999.dp)),
+                                    color = SyncCyan
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = if (uiState.config.isConfigured) {
-                                        "branch: ${uiState.config.branch} · Last sync: ${formatTimestamp(uiState.config.lastSyncTimestamp)}"
-                                    } else {
-                                        "Configure a private GitHub repository below"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = uiState.syncProgressLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SyncCyan
                                 )
                             }
                         }
-                        IconButton(
-                            onClick = { showConfigEditor = !showConfigEditor },
-                            modifier = Modifier.testTag("toggle_github_config_editor")
+
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Settings,
-                                contentDescription = "Edit repository settings",
-                                tint = SyncCyan
-                            )
-                        }
-                    }
-
-                    if (uiState.config.lastSyncSummary.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = uiState.config.lastSyncSummary,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Pending changes strip
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.background)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceAround
-                    ) {
-                        PendingMetric("To Push", uiState.pendingCounts.toPush, WarningAmber)
-                        PendingMetric("To Delete", uiState.pendingCounts.toDelete, DangerCrimson)
-                        PendingMetric("Conflicts", uiState.pendingCounts.conflicts, DangerCrimson)
-                    }
-
-                    AnimatedVisibility(visible = uiState.isSyncing) {
-                        Column(modifier = Modifier.padding(top = 14.dp)) {
-                            LinearProgressIndicator(
+                            OutlinedButton(
+                                onClick = onManualPull,
+                                enabled = !uiState.isSyncing,
+                                border = BorderStroke(1.dp, SyncCyan.copy(alpha = 0.65f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = SyncCyan),
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(999.dp)),
-                                color = SyncCyan
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = uiState.syncProgressLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SyncCyan
-                            )
-                        }
-                    }
+                                    .weight(1f)
+                                    .height(52.dp)
+                                    .testTag("manual_pull_button"),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(19.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Pull", style = MaterialTheme.typography.labelLarge)
+                            }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = onManualPull,
-                            enabled = uiState.config.isConfigured && !uiState.isSyncing,
-                            border = BorderStroke(1.dp, SyncCyan.copy(alpha = 0.65f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = SyncCyan),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(52.dp)
-                                .testTag("manual_pull_button"),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(19.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Pull", style = MaterialTheme.typography.labelLarge)
+                            Button(
+                                onClick = onManualPush,
+                                enabled = !uiState.isSyncing,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = VaultEmerald,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(52.dp)
+                                    .testTag("manual_push_button"),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(19.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Push", style = MaterialTheme.typography.labelLarge)
+                            }
                         }
+                    } else {
+                        // Not yet connected -> Primary OAuth Device Flow + Auto-Repo card
+                        when (val oauthState = uiState.oauthAuthState) {
+                            is GitHubDeviceAuthUiState.Idle,
+                            is GitHubDeviceAuthUiState.Error,
+                            is GitHubDeviceAuthUiState.Ready -> {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Storage,
+                                        contentDescription = null,
+                                        tint = SyncCyan,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = "Connect GitHub Cloud Vault",
+                                            style = MaterialTheme.typography.titleMedium
+                                        )
+                                        Text(
+                                            text = "Sign in with your GitHub username & password — private repo '${GitHubOAuthRepository.DEFAULT_VAULT_REPO}' is created automatically.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
 
-                        Button(
-                            onClick = onManualPush,
-                            enabled = uiState.config.isConfigured && !uiState.isSyncing,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = VaultEmerald,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(52.dp)
-                                .testTag("manual_push_button"),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(19.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Push", style = MaterialTheme.typography.labelLarge)
+                                if (oauthState is GitHubDeviceAuthUiState.Error) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = oauthState.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = DangerCrimson
+                                    )
+                                    if (oauthState.message.contains("Client ID", ignoreCase = true) && !showAdvancedSettings) {
+                                        TextButton(onClick = { showAdvancedSettings = true }) {
+                                            Text("Open Advanced Settings to set Client ID")
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Button(
+                                    onClick = { onStartGitHubConnect(null) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = VaultEmerald,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(52.dp)
+                                        .testTag("sync_oauth_connect_button"),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(Icons.Filled.Cloud, contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = stringResource(R.string.github_signin_button),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                            }
+
+                            is GitHubDeviceAuthUiState.RequestingCode -> {
+                                GitHubDeviceBusyPanel(
+                                    title = "Connecting to GitHub…",
+                                    subtitle = "Requesting Device Flow verification code.",
+                                    onCancel = onCancelGitHubConnect
+                                )
+                            }
+
+                            is GitHubDeviceAuthUiState.WaitingForUser -> {
+                                GitHubDeviceWaitingPanel(
+                                    state = oauthState,
+                                    onCancel = onCancelGitHubConnect,
+                                    onNotice = onNotice
+                                )
+                            }
+
+                            is GitHubDeviceAuthUiState.ProvisioningRepo -> {
+                                GitHubDeviceBusyPanel(
+                                    title = "Setting up Auto-Repo…",
+                                    subtitle = "Fetching your GitHub username and preparing private repository '${GitHubOAuthRepository.DEFAULT_VAULT_REPO}'."
+                                )
+                            }
                         }
                     }
                 }
@@ -294,166 +404,243 @@ fun GitHubSyncScreen(
                 }
             }
 
-            // Repo Configuration Card
-            item(key = "config_editor") {
-                AnimatedVisibility(visible = showConfigEditor) {
-                    ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+            // Collapsible Advanced Settings Card (Manual Repo & PAT + OAuth Client ID)
+            item(key = "advanced_settings") {
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        onClick = { showAdvancedSettings = !showAdvancedSettings },
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("toggle_github_config_editor")
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Repository Configuration",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            if (uiState.config.isConfigured) {
-                                TextButton(
-                                    onClick = {
-                                        onDisconnect()
-                                        owner = ""
-                                        repo = ""
-                                        branch = "main"
-                                        pat = ""
-                                    },
-                                    colors = ButtonDefaults.textButtonColors(contentColor = DangerCrimson)
-                                ) {
-                                    Icon(Icons.Filled.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Disconnect")
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
                             Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.Top
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.VerifiedUser,
+                                    imageVector = Icons.Filled.Tune,
                                     contentDescription = null,
-                                    tint = VaultEmerald,
-                                    modifier = Modifier.size(18.dp)
+                                    tint = SyncCyan,
+                                    modifier = Modifier.size(20.dp)
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Recommended: Create a private GitHub repository and a Fine-Grained PAT with 'Contents: Read and write' permission limited to that single repository. Your PAT is sealed in Android Keystore.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OutlinedTextField(
-                            value = owner,
-                            onValueChange = { owner = it },
-                            label = { Text(stringResource(R.string.github_owner_label)) },
-                            placeholder = { Text("octocat") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("sync_owner_input")
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedTextField(
-                                value = repo,
-                                onValueChange = { repo = it },
-                                label = { Text(stringResource(R.string.github_repo_label)) },
-                                placeholder = { Text("my-obsidian-vault") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1.4f)
-                                    .testTag("sync_repo_input")
-                            )
-                            OutlinedTextField(
-                                value = branch,
-                                onValueChange = { branch = it },
-                                label = { Text(stringResource(R.string.github_branch_label)) },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(0.8f)
-                                    .testTag("sync_branch_input")
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = pat,
-                            onValueChange = { pat = it },
-                            label = {
-                                Text(
-                                    if (uiState.config.hasToken) "Personal Access Token (Saved — enter to replace)"
-                                    else stringResource(R.string.github_pat_label)
-                                )
-                            },
-                            placeholder = { Text("github_pat_...", fontFamily = JetBrainsMonoFontFamily) },
-                            singleLine = true,
-                            visualTransformation = if (showPat) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                IconButton(onClick = { showPat = !showPat }) {
-                                    Icon(
-                                        imageVector = if (showPat) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                        contentDescription = if (showPat) "Hide token" else "Show token"
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.advanced_manual_settings),
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Text(
+                                        text = "Configure OAuth Client ID or custom Repository & PAT",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("sync_pat_input")
-                        )
-
-                        AnimatedVisibility(visible = !uiState.connectionMessage.isNullOrBlank()) {
-                            Text(
-                                text = uiState.connectionMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (uiState.isConnectionError) DangerCrimson else VaultEmerald,
-                                modifier = Modifier.padding(top = 10.dp)
+                            }
+                            Icon(
+                                imageVector = if (showAdvancedSettings) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                contentDescription = if (showAdvancedSettings) "Collapse advanced settings" else "Expand advanced settings",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
 
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = { onTestConnection(owner, repo, branch, pat) },
-                                enabled = !uiState.isTestingConnection,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("test_github_connection_button"),
-                                shape = RoundedCornerShape(14.dp)
+                    AnimatedVisibility(visible = showAdvancedSettings) {
+                        Column(modifier = Modifier.padding(top = 14.dp)) {
+                            // 1) OAuth Client ID Override
+                            Text(
+                                text = "GitHub OAuth Device Flow Client ID",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = SyncCyan
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = when {
+                                    uiState.config.customOAuthClientId.isNotBlank() ->
+                                        "Using custom Client ID saved on this device."
+
+                                    uiState.hasBuiltInOAuthClientId ->
+                                        "Using built-in GITHUB_OAUTH_CLIENT_ID from build configuration. Enter a value below to override."
+
+                                    else ->
+                                        "Not set in .env yet. Create a GitHub OAuth App (Device Flow enabled) and paste its Client ID below."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (uiState.isTestingConnection) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Text(stringResource(R.string.test_connection))
+                                OutlinedTextField(
+                                    value = customClientId,
+                                    onValueChange = { customClientId = it },
+                                    label = { Text(stringResource(R.string.oauth_client_id_label)) },
+                                    placeholder = { Text("Ov23li...", fontFamily = JetBrainsMonoFontFamily) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("sync_oauth_client_id_input")
+                                )
+                                OutlinedButton(
+                                    onClick = { onSaveCustomOAuthClientId(customClientId) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .height(54.dp)
+                                        .testTag("save_oauth_client_id_button")
+                                ) {
+                                    Text("Save")
                                 }
                             }
-                            Button(
-                                onClick = {
-                                    onSaveConfig(owner, repo, branch, pat)
-                                    pat = ""
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("save_github_config_button"),
-                                shape = RoundedCornerShape(14.dp)
+
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 16.dp),
+                                color = MaterialTheme.colorScheme.outline
+                            )
+
+                            // 2) Manual Repository & PAT Configuration (preserved for power users)
+                            Text(
+                                text = "Manual Repository & PAT Configuration",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(stringResource(R.string.save_config))
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = VaultEmerald,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Optional power-user mode: connect a custom private repository with a Fine-Grained PAT ('Contents: Read and write'). Your token is sealed in Android Keystore.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+                            OutlinedTextField(
+                                value = owner,
+                                onValueChange = { owner = it },
+                                label = { Text(stringResource(R.string.github_owner_label)) },
+                                placeholder = { Text("octocat") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("sync_owner_input")
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = repo,
+                                    onValueChange = { repo = it },
+                                    label = { Text(stringResource(R.string.github_repo_label)) },
+                                    placeholder = { Text(GitHubOAuthRepository.DEFAULT_VAULT_REPO) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1.4f)
+                                        .testTag("sync_repo_input")
+                                )
+                                OutlinedTextField(
+                                    value = branch,
+                                    onValueChange = { branch = it },
+                                    label = { Text(stringResource(R.string.github_branch_label)) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(0.8f)
+                                        .testTag("sync_branch_input")
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = pat,
+                                onValueChange = { pat = it },
+                                label = {
+                                    Text(
+                                        if (uiState.config.hasToken) "Personal Access Token (Saved — enter to replace)"
+                                        else stringResource(R.string.github_pat_label)
+                                    )
+                                },
+                                placeholder = { Text("github_pat_...", fontFamily = JetBrainsMonoFontFamily) },
+                                singleLine = true,
+                                visualTransformation = if (showPat) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showPat = !showPat }) {
+                                        Icon(
+                                            imageVector = if (showPat) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                            contentDescription = if (showPat) "Hide token" else "Show token"
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("sync_pat_input")
+                            )
+
+                            AnimatedVisibility(visible = !uiState.connectionMessage.isNullOrBlank()) {
+                                Text(
+                                    text = uiState.connectionMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (uiState.isConnectionError) DangerCrimson else VaultEmerald,
+                                    modifier = Modifier.padding(top = 10.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onTestConnection(owner, repo, branch, pat) },
+                                    enabled = !uiState.isTestingConnection,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("test_github_connection_button"),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    if (uiState.isTestingConnection) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Text(stringResource(R.string.test_connection))
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        onSaveConfig(owner, repo, branch, pat)
+                                        pat = ""
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("save_github_config_button"),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text(stringResource(R.string.save_config))
+                                }
                             }
                         }
                     }

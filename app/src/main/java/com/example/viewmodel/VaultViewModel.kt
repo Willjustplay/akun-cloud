@@ -5,11 +5,17 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.model.DecryptedVaultItem
 import com.example.data.model.VaultCategory
+import com.example.data.repository.GitHubOAuthRepository
 import com.example.data.repository.GitHubSyncRepository
+import com.example.data.repository.ProvisionedGitHubRepo
 import com.example.data.repository.VaultRepository
+import com.example.security.GitHubRepoConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -23,7 +29,9 @@ import kotlinx.coroutines.withContext
 
 class VaultViewModel(
     private val vaultRepository: VaultRepository,
-    private val syncRepository: GitHubSyncRepository
+    private val syncRepository: GitHubSyncRepository,
+    private val oauthRepository: GitHubOAuthRepository,
+    private val defaultOAuthClientId: String = BuildConfig.GITHUB_OAUTH_CLIENT_ID
 ) : ViewModel() {
 
     companion object {
@@ -35,6 +43,11 @@ class VaultViewModel(
     private val _isAuthBusy = MutableStateFlow(false)
     private val _authError = MutableStateFlow<String?>(null)
     private val _prefillPassword = MutableStateFlow<String?>(null)
+    private val _oauthAuthState = MutableStateFlow<GitHubDeviceAuthUiState>(GitHubDeviceAuthUiState.Idle)
+
+    private var oauthJob: Job? = null
+    // Kept private inside ViewModel so the raw OAuth token is never exposed in UI state snapshots
+    private var pendingProvisionedRepo: ProvisionedGitHubRepo? = null
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
@@ -51,13 +64,30 @@ class VaultViewModel(
         AuthSlice(settings, unlocked, busy, error, prefill)
     }
 
-    val uiState: StateFlow<VaultUiState> = combine(
-        authStateFlow,
+    private val githubSliceFlow = combine(
+        vaultRepository.preferences.gitHubConfigFlow,
+        _oauthAuthState
+    ) { config, oauthState ->
+        GitHubSlice(config, oauthState)
+    }
+
+    private val vaultContentFlow = combine(
         vaultRepository.decryptedItemsFlow,
         vaultRepository.pendingSyncCountsFlow,
         _searchQuery,
         _selectedFilter
-    ) { auth, items, pending, query, filter ->
+    ) { items, pending, query, filter ->
+        VaultContentSlice(items, pending, query, filter)
+    }
+
+    val uiState: StateFlow<VaultUiState> = combine(
+        authStateFlow,
+        githubSliceFlow,
+        vaultContentFlow
+    ) { auth, gh, content ->
+        val items = content.items
+        val query = content.query
+        val filter = content.filter
         val filtered = items.filter { item ->
             val matchesFilter = when (filter) {
                 VaultFilter.ALL -> true
@@ -76,11 +106,14 @@ class VaultViewModel(
             isAuthBusy = auth.busy,
             authError = auth.error,
             securitySettings = auth.settings,
+            gitHubConfig = gh.config,
+            oauthAuthState = gh.oauthState,
+            hasBuiltInOAuthClientId = defaultOAuthClientId.isNotBlank(),
             allItems = items,
             filteredItems = filtered,
             searchQuery = query,
             selectedFilter = filter,
-            pendingSyncCounts = pending,
+            pendingSyncCounts = content.pending,
             accountCount = items.count { it.category == VaultCategory.ACCOUNT },
             noteCount = items.count { it.category == VaultCategory.NOTE },
             fileCount = items.count { it.category == VaultCategory.FILE },
@@ -89,7 +122,7 @@ class VaultViewModel(
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = VaultUiState()
+        initialValue = VaultUiState(hasBuiltInOAuthClientId = defaultOAuthClientId.isNotBlank())
     )
 
     private data class AuthSlice(
@@ -98,6 +131,18 @@ class VaultViewModel(
         val busy: Boolean,
         val error: String?,
         val prefill: String?
+    )
+
+    private data class GitHubSlice(
+        val config: GitHubRepoConfig,
+        val oauthState: GitHubDeviceAuthUiState
+    )
+
+    private data class VaultContentSlice(
+        val items: List<DecryptedVaultItem>,
+        val pending: com.example.data.model.PendingSyncCounts,
+        val query: String,
+        val filter: VaultFilter
     )
 
     fun clearAuthError() {
@@ -116,6 +161,168 @@ class VaultViewModel(
         _prefillPassword.value = password
     }
 
+    fun saveCustomOAuthClientId(clientId: String) {
+        viewModelScope.launch {
+            vaultRepository.preferences.saveCustomOAuthClientId(clientId)
+            if (_oauthAuthState.value is GitHubDeviceAuthUiState.Error) {
+                _oauthAuthState.value = GitHubDeviceAuthUiState.Idle
+            }
+            _snackbarEvents.tryEmit(
+                if (clientId.isBlank()) "Cleared custom OAuth Client ID."
+                else "Saved GitHub OAuth Client ID."
+            )
+        }
+    }
+
+    fun startGitHubDeviceLogin(clientIdOverride: String? = null) {
+        oauthJob?.cancel()
+        pendingProvisionedRepo = null
+        _authError.value = null
+
+        oauthJob = viewModelScope.launch {
+            try {
+                val overrideTrimmed = clientIdOverride?.trim().orEmpty()
+                if (overrideTrimmed.isNotBlank()) {
+                    vaultRepository.preferences.saveCustomOAuthClientId(overrideTrimmed)
+                }
+
+                val effectiveClientId = overrideTrimmed.ifBlank {
+                    vaultRepository.preferences.getEffectiveOAuthClientId(defaultOAuthClientId)
+                }
+                if (effectiveClientId.isBlank()) {
+                    _oauthAuthState.value = GitHubDeviceAuthUiState.Error(
+                        "GitHub OAuth Client ID is not configured yet. Set GITHUB_OAUTH_CLIENT_ID in .env or enter it under Advanced Settings below."
+                    )
+                    return@launch
+                }
+
+                _oauthAuthState.value = GitHubDeviceAuthUiState.RequestingCode
+                val challenge = oauthRepository.requestDeviceCode(effectiveClientId).getOrElse { e ->
+                    _oauthAuthState.value = GitHubDeviceAuthUiState.Error(
+                        e.message ?: "Could not request GitHub verification code."
+                    )
+                    return@launch
+                }
+
+                _oauthAuthState.value = GitHubDeviceAuthUiState.WaitingForUser(
+                    userCode = challenge.userCode,
+                    verificationUri = challenge.verificationUri,
+                    expiresAtMillis = challenge.expiresAtMillis,
+                    intervalSeconds = challenge.intervalSeconds
+                )
+
+                val token = oauthRepository.pollForAccessToken(
+                    clientId = effectiveClientId,
+                    challenge = challenge,
+                    onIntervalUpdated = { newInterval ->
+                        val current = _oauthAuthState.value
+                        if (current is GitHubDeviceAuthUiState.WaitingForUser) {
+                            _oauthAuthState.value = current.copy(intervalSeconds = newInterval)
+                        }
+                    }
+                ).getOrElse { e ->
+                    _oauthAuthState.value = GitHubDeviceAuthUiState.Error(
+                        e.message ?: "GitHub authorization did not complete."
+                    )
+                    return@launch
+                }
+
+                _oauthAuthState.value = GitHubDeviceAuthUiState.ProvisioningRepo
+                val provisioned = oauthRepository.provisionAutoVaultRepository(token).getOrElse { e ->
+                    _oauthAuthState.value = GitHubDeviceAuthUiState.Error(
+                        e.message ?: "Failed to set up automatic vault repository."
+                    )
+                    return@launch
+                }
+
+                pendingProvisionedRepo = provisioned
+                _oauthAuthState.value = GitHubDeviceAuthUiState.Ready(
+                    owner = provisioned.owner,
+                    repo = provisioned.repo,
+                    branch = provisioned.branch,
+                    isPrivate = provisioned.isPrivate,
+                    repoCreatedNow = provisioned.repoCreatedNow,
+                    hasRemoteVault = provisioned.hasRemoteVault
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _oauthAuthState.value = GitHubDeviceAuthUiState.Error(
+                    e.message ?: "GitHub Sign-In failed."
+                )
+            }
+        }
+    }
+
+    fun cancelGitHubDeviceLogin() {
+        oauthJob?.cancel()
+        oauthJob = null
+        pendingProvisionedRepo = null
+        _oauthAuthState.value = GitHubDeviceAuthUiState.Idle
+        _authError.value = null
+    }
+
+    fun completeOAuthVaultSetup(
+        masterPassword: String,
+        confirmPassword: String,
+        enableBiometric: Boolean
+    ) {
+        val provisioned = pendingProvisionedRepo
+        if (provisioned == null) {
+            _authError.value = "GitHub session expired. Please sign in with GitHub again."
+            _oauthAuthState.value = GitHubDeviceAuthUiState.Idle
+            return
+        }
+
+        if (provisioned.hasRemoteVault) {
+            if (masterPassword.isBlank()) {
+                _authError.value = "Enter your Master Password to decrypt your cloud vault."
+                return
+            }
+            viewModelScope.launch {
+                _isAuthBusy.value = true
+                _authError.value = null
+                syncRepository.completeOAuthRestore(
+                    provisioned = provisioned,
+                    masterPassword = masterPassword,
+                    enableBiometric = enableBiometric
+                ).onSuccess { result ->
+                    pendingProvisionedRepo = null
+                    _oauthAuthState.value = GitHubDeviceAuthUiState.Idle
+                    _snackbarEvents.tryEmit("Restored @${provisioned.owner}/${provisioned.repo}: ${result.summary}")
+                }.onFailure { e ->
+                    _authError.value = e.message ?: "Failed to unlock cloud vault."
+                }
+                _isAuthBusy.value = false
+            }
+        } else {
+            if (masterPassword.length < 8) {
+                _authError.value = "Master Password must be at least 8 characters."
+                return
+            }
+            if (masterPassword != confirmPassword) {
+                _authError.value = "Master Passwords do not match."
+                return
+            }
+            viewModelScope.launch {
+                _isAuthBusy.value = true
+                _authError.value = null
+                syncRepository.completeOAuthNewVault(
+                    provisioned = provisioned,
+                    masterPassword = masterPassword,
+                    enableBiometric = enableBiometric
+                ).onSuccess { message ->
+                    pendingProvisionedRepo = null
+                    _oauthAuthState.value = GitHubDeviceAuthUiState.Idle
+                    _snackbarEvents.tryEmit(message)
+                }.onFailure { e ->
+                    _authError.value = e.message ?: "Failed to initialize cloud vault."
+                }
+                _isAuthBusy.value = false
+            }
+        }
+    }
+
     fun createVault(masterPassword: String, confirmPassword: String, enableBiometric: Boolean) {
         if (masterPassword.length < 8) {
             _authError.value = "Master Password must be at least 8 characters."
@@ -130,6 +337,7 @@ class VaultViewModel(
             _authError.value = null
             vaultRepository.initializeNewVault(masterPassword, enableBiometric)
                 .onSuccess {
+                    cancelGitHubDeviceLogin()
                     _snackbarEvents.tryEmit("Vault created with AES-256-GCM encryption.")
                 }
                 .onFailure { e ->
@@ -158,6 +366,7 @@ class VaultViewModel(
                 masterPassword = masterPassword,
                 enableBiometric = enableBiometric
             ).onSuccess { result ->
+                cancelGitHubDeviceLogin()
                 _snackbarEvents.tryEmit("Vault restored: ${result.summary}")
             }.onFailure { e ->
                 _authError.value = e.message ?: "Restore failed."
@@ -165,6 +374,13 @@ class VaultViewModel(
             _isAuthBusy.value = false
         }
     }
+
+    override fun onCleared() {
+        super.onCleared()
+        oauthJob?.cancel()
+        pendingProvisionedRepo = null
+    }
+
 
     fun unlockWithMasterPassword(password: String) {
         if (password.isBlank()) {

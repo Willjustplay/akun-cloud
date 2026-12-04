@@ -46,6 +46,8 @@ jobs:
           fi
 
       - name: Build Debug APK
+        env:
+          GITHUB_OAUTH_CLIENT_ID: ${{ secrets.GITHUB_OAUTH_CLIENT_ID }}
         run: gradle assembleDebug --console=plain --no-daemon
 
       - name: Prepare APK artifact

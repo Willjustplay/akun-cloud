@@ -22,6 +22,11 @@
     <string name="create_vault_button">Create Encrypted Vault</string>
     <string name="restore_pull_button">Connect &amp; Restore Vault</string>
     <string name="enable_biometric_setup">Enable Biometric Unlock</string>
+    <string name="github_signin_title">Sign in with GitHub</string>
+    <string name="github_signin_subtitle">Log in using your GitHub username &amp; password. Your private vault repository is created and linked automatically — no PAT or repo name required.</string>
+    <string name="github_signin_button">Continue with GitHub</string>
+    <string name="advanced_manual_settings">Advanced Settings (Manual Repo &amp; PAT)</string>
+    <string name="oauth_client_id_label">GitHub OAuth App Client ID</string>
 
     <!-- Vault Dashboard -->
     <string name="search_vault_placeholder">Search accounts, notes, files…</string>
@@ -38,8 +43,8 @@
     <string name="add_file">Encrypt File</string>
 
     <!-- Sync -->
-    <string name="sync_title">GitHub Repository Database</string>
-    <string name="sync_manual_badge">Manual Push &amp; Pull</string>
+    <string name="sync_title">GitHub Cloud Sync</string>
+    <string name="sync_manual_badge">Auto-Repo · Zero-Knowledge Blobs</string>
     <string name="github_owner_label">GitHub Owner / Username</string>
     <string name="github_repo_label">Private Repository Name</string>
     <string name="github_branch_label">Branch</string>

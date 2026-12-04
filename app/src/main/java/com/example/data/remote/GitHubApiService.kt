@@ -6,15 +6,29 @@ import retrofit2.Response
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.Body
+import retrofit2.http.Field
+import retrofit2.http.FormUrlEncoded
 import retrofit2.http.GET
 import retrofit2.http.HTTP
 import retrofit2.http.Header
+import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
 import java.util.concurrent.TimeUnit
 
 interface GitHubApiService {
+
+    @GET("user")
+    suspend fun getAuthenticatedUser(
+        @Header("Authorization") authHeader: String
+    ): Response<GitHubUserResponse>
+
+    @POST("user/repos")
+    suspend fun createUserRepository(
+        @Header("Authorization") authHeader: String,
+        @Body request: GitHubCreateRepoRequest
+    ): Response<GitHubRepoResponse>
 
     @GET("repos/{owner}/{repo}")
     suspend fun getRepository(
@@ -76,15 +90,34 @@ interface GitHubApiService {
     ): Response<Unit>
 }
 
+interface GitHubOAuthService {
+
+    @FormUrlEncoded
+    @POST("login/device/code")
+    suspend fun requestDeviceCode(
+        @Field("client_id") clientId: String,
+        @Field("scope") scope: String = "repo"
+    ): Response<GitHubDeviceCodeResponse>
+
+    @FormUrlEncoded
+    @POST("login/oauth/access_token")
+    suspend fun pollDeviceAccessToken(
+        @Field("client_id") clientId: String,
+        @Field("device_code") deviceCode: String,
+        @Field("grant_type") grantType: String = "urn:ietf:params:oauth:grant-type:device_code"
+    ): Response<GitHubOAuthTokenResponse>
+}
+
 object GitHubClientFactory {
     private const val BASE_URL = "https://api.github.com/"
+    private const val OAUTH_BASE_URL = "https://github.com/"
 
     val moshi: Moshi by lazy {
         Moshi.Builder().build()
     }
 
     fun createApi(): GitHubApiService {
-        // Security: Never attach body/header HTTP logging interceptor to prevent PAT leakage in Logcat
+        // Security: Never attach body/header HTTP logging interceptor to prevent token/PAT leakage in Logcat
         val client = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
@@ -107,5 +140,29 @@ object GitHubClientFactory {
             .create(GitHubApiService::class.java)
     }
 
+    fun createOAuthApi(): GitHubOAuthService {
+        // Security: Never attach body/header HTTP logging interceptor to prevent OAuth token leakage in Logcat
+        val client = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val request = chain.request().newBuilder()
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "ObsidianVault-Android")
+                    .build()
+                chain.proceed(request)
+            }
+            .build()
+
+        return Retrofit.Builder()
+            .baseUrl(OAUTH_BASE_URL)
+            .client(client)
+            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .build()
+            .create(GitHubOAuthService::class.java)
+    }
+
     fun bearerHeader(pat: String): String = "Bearer ${pat.trim()}"
 }
+

@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.io.File
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -6,6 +8,19 @@ plugins {
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
   alias(libs.plugins.google.services)
+}
+
+fun resolveGitHubOAuthClientId(rootDirectory: File): String {
+  val envValue = System.getenv("GITHUB_OAUTH_CLIENT_ID")?.trim().orEmpty()
+  if (envValue.isNotEmpty()) return envValue.trim('"')
+  val dotEnvFile = File(rootDirectory, ".env")
+  if (dotEnvFile.isFile) {
+    val props = Properties()
+    dotEnvFile.inputStream().use { props.load(it) }
+    val fileValue = props.getProperty("GITHUB_OAUTH_CLIENT_ID")?.trim().orEmpty()
+    if (fileValue.isNotEmpty()) return fileValue.trim('"')
+  }
+  return ""
 }
 
 android {
@@ -18,6 +33,11 @@ android {
     targetSdk = 36
     versionCode = 1
     versionName = "1.0"
+
+    val escapedOAuthClientId = resolveGitHubOAuthClientId(rootDir)
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "GITHUB_OAUTH_CLIENT_ID", "\"$escapedOAuthClientId\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -76,6 +96,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("GITHUB_OAUTH_CLIENT_ID")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
