@@ -2,10 +2,10 @@ package com.example.ui.components
 
 import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
@@ -35,13 +35,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -75,12 +79,18 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.security.AppPermissionsHelper
 import com.example.security.QrLoginCodec
+import com.example.security.findActivity
 import com.example.ui.theme.DangerCrimson
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SyncCyan
 import com.example.ui.theme.VaultEmerald
+import com.example.ui.theme.WarningAmber
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,10 +101,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 fun LoginQrDisplayDialog(
     qrPayload: String,
     repoLabel: String,
-    onSavePng: (Uri) -> Unit,
+    onSaveToGallery: (onResult: (success: Boolean, message: String) -> Unit) -> Unit,
+    onSaveToDocumentUri: (uri: Uri, onResult: (success: Boolean, message: String) -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var qrBitmap by remember(qrPayload) { mutableStateOf<Bitmap?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
+    var saveStatus by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
     LaunchedEffect(qrPayload) {
         qrBitmap = withContext(Dispatchers.Default) {
@@ -102,18 +116,36 @@ fun LoginQrDisplayDialog(
         }
     }
 
-    DisposableEffect(qrBitmap) {
-        val current = qrBitmap
-        onDispose {
-            current?.recycle()
-        }
-    }
-
-    val savePngLauncher = rememberLauncherForActivityResult(
+    val fallbackDocLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("image/png")
     ) { uri ->
         if (uri != null) {
-            onSavePng(uri)
+            isSaving = true
+            onSaveToDocumentUri(uri) { ok, msg ->
+                isSaving = false
+                saveStatus = msg to !ok
+            }
+        }
+    }
+
+    val legacyWritePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            isSaving = true
+            onSaveToGallery { ok, msg ->
+                isSaving = false
+                saveStatus = msg to !ok
+            }
+        } else {
+            // Gracefully fall back to SAF CreateDocument on Android 7-9 if storage permission denied
+            val launched = runCatching {
+                fallbackDocLauncher.launch("obsidian-vault-login-qr.png")
+                true
+            }.getOrDefault(false)
+            if (!launched) {
+                saveStatus = "Storage permission is required to save PNG. Grant permission in App Settings." to true
+            }
         }
     }
 
@@ -187,7 +219,7 @@ fun LoginQrDisplayDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         val bmp = qrBitmap
-                        if (bmp != null) {
+                        if (bmp != null && !bmp.isRecycled) {
                             Image(
                                 bitmap = bmp.asImageBitmap(),
                                 contentDescription = "Encrypted ObsidianVault Login QR Code",
@@ -224,20 +256,55 @@ fun LoginQrDisplayDialog(
                     }
                 }
 
+                AnimatedVisibility(visible = saveStatus != null) {
+                    val status = saveStatus
+                    if (status != null) {
+                        Text(
+                            text = status.first,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (status.second) DangerCrimson else VaultEmerald,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 10.dp)
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(16.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { savePngLauncher.launch("obsidian-vault-login-qr.png") },
+                        onClick = {
+                            saveStatus = null
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ||
+                                AppPermissionsHelper.hasLegacyWriteStoragePermission(context)
+                            ) {
+                                isSaving = true
+                                onSaveToGallery { ok, msg ->
+                                    isSaving = false
+                                    saveStatus = msg to !ok
+                                }
+                            } else {
+                                runCatching {
+                                    legacyWritePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                }.onFailure {
+                                    saveStatus = "Unable to request storage permission. Open App Settings to enable Storage." to true
+                                }
+                            }
+                        },
+                        enabled = !isSaving,
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
                             .testTag("save_login_qr_png_button"),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        if (isSaving) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Save PNG")
                     }
@@ -267,22 +334,38 @@ fun QrCodeScannerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var hasCameraPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED
-        )
+        mutableStateOf(AppPermissionsHelper.hasCameraPermission(context))
     }
     var scanError by remember { mutableStateOf<String?>(null) }
     var isDecodingGallery by remember { mutableStateOf(false) }
+
+    // Refresh camera permission automatically if user returns from Android Settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasCameraPermission = AppPermissionsHelper.hasCameraPermission(context)
+                if (hasCameraPermission && scanError?.contains("Camera permission", ignoreCase = true) == true) {
+                    scanError = null
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasCameraPermission = granted
         if (!granted) {
-            scanError = "Camera permission denied. You can still pick a saved Login QR image from Gallery."
+            scanError = "Camera permission denied. Enable Camera in App Settings or pick a saved QR PNG from Gallery."
+        } else {
+            scanError = null
         }
     }
 
@@ -306,12 +389,6 @@ fun QrCodeScannerDialog(
                     }
                 }
             }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        if (!hasCameraPermission) {
-            permissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
@@ -384,6 +461,9 @@ fun QrCodeScannerDialog(
                                     false
                                 }
                             },
+                            onCameraError = { err ->
+                                scanError = err
+                            },
                             modifier = Modifier.fillMaxSize()
                         )
                         QrScannerOverlayFrame(modifier = Modifier.fillMaxSize())
@@ -400,16 +480,34 @@ fun QrCodeScannerDialog(
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = "Camera access needed for live scanning",
+                                text = "Camera permission is required for live scanning",
                                 style = MaterialTheme.typography.titleSmall,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            OutlinedButton(
-                                onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        permissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }.onFailure {
+                                        scanError = "Could not open camera permission prompt. Use App Settings below."
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = VaultEmerald,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Text("Grant Camera Permission")
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            TextButton(
+                                onClick = { AppPermissionsHelper.openAppSettings(context) }
+                            ) {
+                                Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Open App Settings")
                             }
                         }
                     }
@@ -438,7 +536,13 @@ fun QrCodeScannerDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
                 OutlinedButton(
-                    onClick = { galleryLauncher.launch("image/*") },
+                    onClick = {
+                        runCatching {
+                            galleryLauncher.launch("image/*")
+                        }.onFailure {
+                            scanError = "No gallery or file picker available on this device."
+                        }
+                    },
                     enabled = !isDecodingGallery,
                     border = BorderStroke(1.dp, SyncCyan.copy(alpha = 0.6f)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = SyncCyan),
@@ -458,22 +562,97 @@ fun QrCodeScannerDialog(
 }
 
 @Composable
+fun LogoutAccountConfirmDialog(
+    repoLabel: String?,
+    pendingChangesCount: Int,
+    onConfirmLogout: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Logout,
+                contentDescription = null,
+                tint = DangerCrimson
+            )
+        },
+        title = { Text("Logout Account & Repository?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!repoLabel.isNullOrBlank()) {
+                    Text(
+                        text = repoLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        color = SyncCyan
+                    )
+                }
+                if (pendingChangesCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = WarningAmber.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Warning: You have $pendingChangesCount unsynced local change(s). Push to GitHub first if you want to keep them.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WarningAmber,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = "This will sign out of GitHub, remove local encrypted vault cache and Keystore keys from this device, and return to the login screen. Your encrypted files on GitHub remain untouched.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmLogout,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = DangerCrimson,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier.testTag("confirm_logout_account_button")
+            ) {
+                Text("Logout")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
 private fun CameraQrPreviewView(
     onRawQrDecoded: (String) -> Boolean,
+    onCameraError: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val fallbackLifecycle = LocalLifecycleOwner.current
+    val hostLifecycleOwner = remember(context, fallbackLifecycle) {
+        (context.findActivity() as? LifecycleOwner) ?: fallbackLifecycle
+    }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val acceptedFlag = remember { AtomicBoolean(false) }
+    val isDisposed = remember { AtomicBoolean(false) }
     var lastRejectedRaw by remember { mutableStateOf<String?>(null) }
     var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
+            isDisposed.set(true)
             runCatching { boundProvider?.unbindAll() }
-            analysisExecutor.shutdown()
+            runCatching { analysisExecutor.shutdown() }
         }
     }
 
@@ -485,15 +664,37 @@ private fun CameraQrPreviewView(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
+                // COMPATIBLE (TextureView) avoids SurfaceView crashes & clipping issues inside Dialogs
+                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                 scaleType = PreviewView.ScaleType.FILL_CENTER
+            }
+
+            if (!AppPermissionsHelper.hasCameraPermission(ctx)) {
+                onCameraError("Camera permission not granted.")
+                return@AndroidView previewView
             }
 
             val providerFuture = ProcessCameraProvider.getInstance(ctx)
             providerFuture.addListener(
                 {
+                    if (isDisposed.get() || analysisExecutor.isShutdown) return@addListener
+                    if (!AppPermissionsHelper.hasCameraPermission(ctx)) return@addListener
+
                     runCatching {
                         val cameraProvider = providerFuture.get()
+                        if (isDisposed.get()) return@runCatching
                         boundProvider = cameraProvider
+
+                        val selector = when {
+                            cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) ->
+                                CameraSelector.DEFAULT_BACK_CAMERA
+
+                            cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) ->
+                                CameraSelector.DEFAULT_FRONT_CAMERA
+
+                            else -> throw IllegalStateException("No camera available on this device.")
+                        }
+
                         val preview = Preview.Builder().build().also {
                             it.surfaceProvider = previewView.surfaceProvider
                         }
@@ -503,7 +704,7 @@ private fun CameraQrPreviewView(
                             .also { imageAnalysis ->
                                 imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
                                     try {
-                                        if (acceptedFlag.get()) return@setAnalyzer
+                                        if (isDisposed.get() || acceptedFlag.get()) return@setAnalyzer
                                         val plane = imageProxy.planes.firstOrNull() ?: return@setAnalyzer
                                         val buffer = plane.buffer
                                         val bytes = ByteArray(buffer.remaining())
@@ -516,7 +717,7 @@ private fun CameraQrPreviewView(
                                         )
                                         if (!decoded.isNullOrBlank() && decoded != lastRejectedRaw) {
                                             mainHandler.post {
-                                                if (!acceptedFlag.get()) {
+                                                if (!isDisposed.get() && !acceptedFlag.get()) {
                                                     val accepted = onRawQrDecoded(decoded)
                                                     if (accepted) {
                                                         acceptedFlag.set(true)
@@ -534,11 +735,17 @@ private fun CameraQrPreviewView(
 
                         cameraProvider.unbindAll()
                         cameraProvider.bindToLifecycle(
-                            lifecycleOwner,
-                            CameraSelector.DEFAULT_BACK_CAMERA,
+                            hostLifecycleOwner,
+                            selector,
                             preview,
                             analysis
                         )
+                    }.onFailure { err ->
+                        if (!isDisposed.get()) {
+                            onCameraError(
+                                err.message ?: "Unable to start camera preview. Try picking a QR image from Gallery."
+                            )
+                        }
                     }
                 },
                 ContextCompat.getMainExecutor(context)

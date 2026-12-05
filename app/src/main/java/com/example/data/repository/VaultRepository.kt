@@ -80,6 +80,12 @@ class VaultRepository(
         _activeMasterKey.value = null
     }
 
+    suspend fun logoutAndResetLocalVault() = withContext(Dispatchers.IO) {
+        _activeMasterKey.value = null
+        vaultDao.clearAll()
+        preferences.clearAllVaultAccountData()
+    }
+
     suspend fun initializeNewVault(
         masterPassword: String,
         enableBiometric: Boolean

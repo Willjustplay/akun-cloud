@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -66,6 +69,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.repository.GitHubOAuthRepository
 import com.example.security.Aes256Crypto
+import com.example.security.AppPermissionsHelper
 import com.example.security.BiometricAvailability
 import com.example.ui.components.CryptoStatusPill
 import com.example.ui.components.GitHubDeviceBusyPanel
@@ -379,6 +384,7 @@ private fun OnboardingVaultCard(
     onClearError: () -> Unit,
     onNotice: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var mode by rememberSaveable { mutableIntStateOf(0) } // 0 = GitHub Sign-In / QR, 1 = Offline Vault
     var masterPassword by rememberSaveable { mutableStateOf("") }
     var confirmPassword by rememberSaveable { mutableStateOf("") }
@@ -387,6 +393,13 @@ private fun OnboardingVaultCard(
         mutableStateOf(biometricAvailability == BiometricAvailability.AVAILABLE)
     }
     var showQrScanner by remember { mutableStateOf(false) }
+
+    val qrCameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        // Open scanner cleanly after permission flow completes (live camera if granted, or Gallery fallback if denied)
+        showQrScanner = true
+    }
 
     // Advanced Settings (collapsed by default)
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
@@ -659,7 +672,15 @@ private fun OnboardingVaultCard(
                         OutlinedButton(
                             onClick = {
                                 onClearError()
-                                showQrScanner = true
+                                if (AppPermissionsHelper.hasCameraPermission(context)) {
+                                    showQrScanner = true
+                                } else {
+                                    runCatching {
+                                        qrCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }.onFailure {
+                                        showQrScanner = true
+                                    }
+                                }
                             },
                             border = BorderStroke(1.dp, SyncCyan.copy(alpha = 0.65f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = SyncCyan),

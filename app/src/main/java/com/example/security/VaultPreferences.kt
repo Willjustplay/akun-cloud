@@ -219,6 +219,32 @@ class VaultPreferences(
         }
     }
 
+    /**
+     * Full account & repository logout: clears vault initialization, metadata, biometric wrapped key,
+     * GitHub repository credentials, and Android Keystore keys while keeping device-level settings
+     * (custom OAuth Client ID, FLAG_SECURE, auto-lock timeout).
+     */
+    suspend fun clearAllVaultAccountData() {
+        keystoreManager.clearBiometricKey()
+        keystoreManager.clearPatKey()
+        context.vaultDataStore.edit { prefs ->
+            prefs.remove(KEY_VAULT_INITIALIZED)
+            prefs.remove(KEY_VAULT_META_JSON)
+            prefs.remove(KEY_VAULT_META_SHA)
+            prefs.remove(KEY_BIOMETRIC_ENABLED)
+            prefs.remove(KEY_BIO_WRAPPED_IV)
+            prefs.remove(KEY_BIO_WRAPPED_CT)
+            prefs.remove(KEY_GH_OWNER)
+            prefs.remove(KEY_GH_REPO)
+            prefs.remove(KEY_GH_BRANCH)
+            prefs.remove(KEY_GH_PAT_IV)
+            prefs.remove(KEY_GH_PAT_CT)
+            prefs.remove(KEY_GH_AUTH_METHOD)
+            prefs.remove(KEY_GH_LAST_SYNC)
+            prefs.remove(KEY_GH_LAST_SUMMARY)
+        }
+    }
+
     suspend fun updateLastSync(timestamp: Long, summary: String) {
         context.vaultDataStore.edit { prefs ->
             prefs[KEY_GH_LAST_SYNC] = timestamp

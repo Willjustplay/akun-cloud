@@ -477,6 +477,19 @@ class VaultViewModel(
         _authError.value = null
     }
 
+    fun logoutAccountAndRepository() {
+        cancelGitHubDeviceLogin()
+        clearScannedLoginQr()
+        _searchQuery.value = ""
+        _selectedFilter.value = VaultFilter.ALL
+        _prefillPassword.value = null
+        _authError.value = null
+        viewModelScope.launch {
+            vaultRepository.logoutAndResetLocalVault()
+            _snackbarEvents.tryEmit("Logged out of account & repository.")
+        }
+    }
+
     fun onAppBackgrounded() {
         if (uiState.value.isUnlocked) {
             backgroundedAtMillis = System.currentTimeMillis()

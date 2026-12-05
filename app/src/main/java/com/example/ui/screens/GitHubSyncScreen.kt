@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudDownload
@@ -27,7 +28,6 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,6 +69,7 @@ import com.example.data.repository.GitHubOAuthRepository
 import com.example.ui.components.CryptoStatusPill
 import com.example.ui.components.GitHubDeviceBusyPanel
 import com.example.ui.components.GitHubDeviceWaitingPanel
+import com.example.ui.components.LogoutAccountConfirmDialog
 import com.example.ui.components.ObsidianCard
 import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.DangerCrimson
@@ -91,7 +93,7 @@ fun GitHubSyncScreen(
     onSaveCustomOAuthClientId: (String) -> Unit,
     onTestConnection: (owner: String, repo: String, branch: String, pat: String) -> Unit,
     onSaveConfig: (owner: String, repo: String, branch: String, pat: String) -> Unit,
-    onDisconnect: () -> Unit,
+    onLogoutAccount: () -> Unit,
     onManualPull: () -> Unit,
     onManualPush: () -> Unit,
     onShowLoginQr: () -> Unit,
@@ -105,6 +107,25 @@ fun GitHubSyncScreen(
     var showPat by rememberSaveable { mutableStateOf(false) }
     var customClientId by rememberSaveable { mutableStateOf(uiState.config.customOAuthClientId) }
     var showAdvancedSettings by rememberSaveable { mutableStateOf(false) }
+    var showLogoutDialog by remember { mutableStateOf(false) }
+
+    if (showLogoutDialog) {
+        LogoutAccountConfirmDialog(
+            repoLabel = if (uiState.config.isConfigured) {
+                "@${uiState.config.owner}/${uiState.config.repo} (${uiState.config.branch})"
+            } else null,
+            pendingChangesCount = uiState.pendingCounts.totalPending,
+            onConfirmLogout = {
+                showLogoutDialog = false
+                owner = ""
+                repo = ""
+                branch = "main"
+                pat = ""
+                onLogoutAccount()
+            },
+            onDismiss = { showLogoutDialog = false }
+        )
+    }
 
     LaunchedEffect(
         uiState.config.owner,
@@ -188,19 +209,17 @@ fun GitHubSyncScreen(
                                 }
                             }
                             TextButton(
-                                onClick = {
-                                    onDisconnect()
-                                    owner = ""
-                                    repo = ""
-                                    branch = "main"
-                                    pat = ""
-                                },
+                                onClick = { showLogoutDialog = true },
                                 colors = ButtonDefaults.textButtonColors(contentColor = DangerCrimson),
-                                modifier = Modifier.testTag("sync_disconnect_button")
+                                modifier = Modifier.testTag("sync_logout_button")
                             ) {
-                                Icon(Icons.Filled.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Logout,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Disconnect")
+                                Text("Logout")
                             }
                         }
 

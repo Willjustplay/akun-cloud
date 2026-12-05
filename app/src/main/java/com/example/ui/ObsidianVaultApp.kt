@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.DecryptedVaultItem
+import com.example.security.AppPermissionsHelper
 import com.example.security.BiometricAvailability
 import com.example.ui.components.LoginQrDisplayDialog
 import com.example.ui.screens.AccountEditorDialog
@@ -54,6 +55,7 @@ import com.example.ui.screens.GeneratorScreen
 import com.example.ui.screens.GitHubSyncScreen
 import com.example.ui.screens.ItemDetailDialog
 import com.example.ui.screens.NoteEditorDialog
+import com.example.ui.screens.PermissionGateScreen
 import com.example.ui.screens.SecurityScreen
 import com.example.ui.screens.VaultDashboardScreen
 import com.example.viewmodel.GeneratorViewModel
@@ -84,6 +86,11 @@ fun ObsidianVaultApp(
     val syncState by syncViewModel.uiState.collectAsStateWithLifecycle()
     val generatorState by generatorViewModel.uiState.collectAsStateWithLifecycle()
 
+    var startupPermissionsSatisfied by rememberSaveable {
+        mutableStateOf(AppPermissionsHelper.hasAllStartupPermissions(context))
+    }
+    var startupPermissionsBypassed by rememberSaveable { mutableStateOf(false) }
+
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(MainTab.VAULT) }
     var activeModal by remember { mutableStateOf<ActiveModal>(ActiveModal.None) }
@@ -101,6 +108,15 @@ fun ObsidianVaultApp(
             currentTab = MainTab.VAULT
             syncViewModel.clearLoginQrPayload()
         }
+    }
+
+    // Request required Camera & Photos/Storage permissions before opening the app
+    if (!startupPermissionsSatisfied && !startupPermissionsBypassed) {
+        PermissionGateScreen(
+            onPermissionsResolved = { startupPermissionsSatisfied = true },
+            onContinueAnyway = { startupPermissionsBypassed = true }
+        )
+        return
     }
 
     if (!vaultState.isUnlocked) {
@@ -268,7 +284,10 @@ fun ObsidianVaultApp(
                             onSaveCustomOAuthClientId = syncViewModel::saveCustomOAuthClientId,
                             onTestConnection = syncViewModel::testConnection,
                             onSaveConfig = syncViewModel::saveConfig,
-                            onDisconnect = syncViewModel::disconnectRepo,
+                            onLogoutAccount = {
+                                syncViewModel.resetSessionUiState()
+                                vaultViewModel.logoutAccountAndRepository()
+                            },
                             onManualPull = syncViewModel::manualPull,
                             onManualPush = syncViewModel::manualPush,
                             onShowLoginQr = syncViewModel::generateEncryptedLoginQr,
@@ -278,6 +297,10 @@ fun ObsidianVaultApp(
                         MainTab.SECURITY -> SecurityScreen(
                             settings = vaultState.securitySettings,
                             isGitHubConfigured = syncState.config.isConfigured,
+                            connectedRepoLabel = if (syncState.config.isConfigured) {
+                                "@${syncState.config.owner}/${syncState.config.repo} (${syncState.config.branch})"
+                            } else null,
+                            pendingChangesCount = vaultState.pendingSyncCounts.totalPending,
                             biometricAvailability = biometricAvailability,
                             onRequestEnableBiometrics = onRequestEnableBiometrics,
                             onDisableBiometrics = vaultViewModel::disableBiometrics,
@@ -285,7 +308,11 @@ fun ObsidianVaultApp(
                             onSelectAutoLockMinutes = vaultViewModel::setAutoLockMinutes,
                             onChangeMasterPassword = vaultViewModel::changeMasterPassword,
                             onShowLoginQr = syncViewModel::generateEncryptedLoginQr,
-                            onLockNow = vaultViewModel::lockVaultNow
+                            onLockNow = vaultViewModel::lockVaultNow,
+                            onLogoutAccount = {
+                                syncViewModel.resetSessionUiState()
+                                vaultViewModel.logoutAccountAndRepository()
+                            }
                         )
                     }
                 }
@@ -299,8 +326,11 @@ fun ObsidianVaultApp(
         LoginQrDisplayDialog(
             qrPayload = qrPayload,
             repoLabel = "@${syncState.config.owner}/${syncState.config.repo} (${syncState.config.branch})",
-            onSavePng = { uri ->
-                syncViewModel.saveLoginQrCardPng(context, uri, qrPayload)
+            onSaveToGallery = { onResult ->
+                syncViewModel.saveLoginQrCardToGallery(context, qrPayload, onResult)
+            },
+            onSaveToDocumentUri = { uri, onResult ->
+                syncViewModel.saveLoginQrCardPng(context, uri, qrPayload, onResult)
             },
             onDismiss = { syncViewModel.clearLoginQrPayload() }
         )

@@ -1,8 +1,13 @@
 package com.example.viewmodel
 
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
@@ -10,6 +15,7 @@ import com.example.data.model.SyncLogEntry
 import com.example.data.repository.GitHubOAuthRepository
 import com.example.data.repository.GitHubSyncRepository
 import com.example.data.repository.VaultRepository
+import com.example.security.AppPermissionsHelper
 import com.example.security.GitHubAuthMethod
 import com.example.security.QrLoginCodec
 import kotlinx.coroutines.CancellationException
@@ -25,6 +31,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class SyncViewModel(
     private val vaultRepository: VaultRepository,
@@ -107,7 +118,111 @@ class SyncViewModel(
         _loginQrPayload.value = null
     }
 
-    fun saveLoginQrCardPng(context: Context, targetUri: Uri, qrPayload: String) {
+    fun resetSessionUiState() {
+        oauthJob?.cancel()
+        oauthJob = null
+        _oauthAuthState.value = GitHubDeviceAuthUiState.Idle
+        _loginQrPayload.value = null
+        _connectionStatus.value = null to false
+        _logs.value = emptyList()
+    }
+
+    fun saveLoginQrCardToGallery(
+        context: Context,
+        qrPayload: String,
+        onResult: (success: Boolean, message: String) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                    val fileName = "ObsidianVault_LoginQR_$timestamp.png"
+                    val bitmap = QrLoginCodec.generateRecoveryCardBitmap(qrPayload)
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val resolver = context.contentResolver
+                            val values = ContentValues().apply {
+                                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                                put(
+                                    MediaStore.Images.Media.RELATIVE_PATH,
+                                    "${Environment.DIRECTORY_PICTURES}/ObsidianVault"
+                                )
+                                put(MediaStore.Images.Media.IS_PENDING, 1)
+                            }
+                            val insertedUri = resolver.insert(
+                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                values
+                            ) ?: throw IllegalStateException("Could not create MediaStore entry for PNG.")
+
+                            try {
+                                resolver.openOutputStream(insertedUri)?.use { out ->
+                                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                                        "Failed to encode QR PNG."
+                                    }
+                                    out.flush()
+                                } ?: throw IllegalStateException("Unable to open image output stream.")
+
+                                val doneValues = ContentValues().apply {
+                                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                                }
+                                resolver.update(insertedUri, doneValues, null, null)
+                            } catch (e: Exception) {
+                                runCatching { resolver.delete(insertedUri, null, null) }
+                                throw e
+                            }
+                            "Saved to Pictures/ObsidianVault/$fileName"
+                        } else {
+                            check(AppPermissionsHelper.hasLegacyWriteStoragePermission(context)) {
+                                "Storage write permission is required to save PNG on Android 9 and below."
+                            }
+                            @Suppress("DEPRECATION")
+                            val picturesDir = Environment.getExternalStoragePublicDirectory(
+                                Environment.DIRECTORY_PICTURES
+                            )
+                            val targetDir = File(picturesDir, "ObsidianVault")
+                            if (!targetDir.exists() && !targetDir.mkdirs()) {
+                                throw IllegalStateException("Unable to create Pictures/ObsidianVault folder.")
+                            }
+                            val outFile = File(targetDir, fileName)
+                            FileOutputStream(outFile).use { out ->
+                                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                                    "Failed to encode QR PNG."
+                                }
+                                out.flush()
+                            }
+                            MediaScannerConnection.scanFile(
+                                context.applicationContext,
+                                arrayOf(outFile.absolutePath),
+                                arrayOf("image/png"),
+                                null
+                            )
+                            "Saved to Pictures/ObsidianVault/$fileName"
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+            }
+            result.onSuccess { msg ->
+                appendLog("QR SAVED", msg, isError = false)
+                _snackbarEvents.tryEmit(msg)
+                onResult(true, msg)
+            }.onFailure { e ->
+                val msg = e.message ?: "Failed to save Login QR PNG."
+                appendLog("QR SAVE ERR", msg, isError = true)
+                _snackbarEvents.tryEmit(msg)
+                onResult(false, msg)
+            }
+        }
+    }
+
+    fun saveLoginQrCardPng(
+        context: Context,
+        targetUri: Uri,
+        qrPayload: String,
+        onResult: (success: Boolean, message: String) -> Unit = { _, _ -> }
+    ) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -125,10 +240,15 @@ class SyncViewModel(
                 }
             }
             result.onSuccess {
-                appendLog("QR SAVED", "Saved encrypted Login QR recovery card PNG.", isError = false)
-                _snackbarEvents.tryEmit("Encrypted Login QR saved as PNG.")
+                val msg = "Encrypted Login QR saved as PNG."
+                appendLog("QR SAVED", msg, isError = false)
+                _snackbarEvents.tryEmit(msg)
+                onResult(true, msg)
             }.onFailure { e ->
-                _snackbarEvents.tryEmit(e.message ?: "Failed to save Login QR image.")
+                val msg = e.message ?: "Failed to save Login QR image."
+                appendLog("QR SAVE ERR", msg, isError = true)
+                _snackbarEvents.tryEmit(msg)
+                onResult(false, msg)
             }
         }
     }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Password
@@ -55,14 +56,18 @@ import com.example.security.Aes256Crypto
 import com.example.security.BiometricAvailability
 import com.example.security.SecuritySettings
 import com.example.ui.components.CryptoStatusPill
+import com.example.ui.components.LogoutAccountConfirmDialog
 import com.example.ui.components.ObsidianCard
 import com.example.ui.components.PasswordStrengthMeter
+import com.example.ui.theme.DangerCrimson
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
 fun SecurityScreen(
     settings: SecuritySettings,
     isGitHubConfigured: Boolean,
+    connectedRepoLabel: String?,
+    pendingChangesCount: Int,
     biometricAvailability: BiometricAvailability,
     onRequestEnableBiometrics: () -> Unit,
     onDisableBiometrics: () -> Unit,
@@ -71,9 +76,23 @@ fun SecurityScreen(
     onChangeMasterPassword: (current: String, next: String, confirm: String, onDone: () -> Unit) -> Unit,
     onShowLoginQr: () -> Unit,
     onLockNow: () -> Unit,
+    onLogoutAccount: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showChangePasswordDialog by remember { mutableStateOf(false) }
+    var showLogoutDialog by remember { mutableStateOf(false) }
+
+    if (showLogoutDialog) {
+        LogoutAccountConfirmDialog(
+            repoLabel = connectedRepoLabel,
+            pendingChangesCount = pendingChangesCount,
+            onConfirmLogout = {
+                showLogoutDialog = false
+                onLogoutAccount()
+            },
+            onDismiss = { showLogoutDialog = false }
+        )
+    }
 
     if (showChangePasswordDialog) {
         ChangeMasterPasswordDialog(
@@ -284,8 +303,8 @@ fun SecurityScreen(
                     Button(
                         onClick = onLockNow,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -296,6 +315,25 @@ fun SecurityScreen(
                         Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(19.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(stringResource(R.string.lock_now))
+                    }
+
+                    OutlinedButton(
+                        onClick = { showLogoutDialog = true },
+                        border = BorderStroke(1.dp, DangerCrimson.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerCrimson),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("security_logout_account_button"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                            contentDescription = null,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Logout Account & Repository")
                     }
                 }
             }

@@ -69,10 +69,18 @@ class KeystoreVaultManager {
     }
 
     fun clearBiometricKey() {
+        deleteKeyAlias(BIOMETRIC_WRAP_KEY_ALIAS)
+    }
+
+    fun clearPatKey() {
+        deleteKeyAlias(PAT_KEY_ALIAS)
+    }
+
+    private fun deleteKeyAlias(alias: String) {
         try {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            if (keyStore.containsAlias(BIOMETRIC_WRAP_KEY_ALIAS)) {
-                keyStore.deleteEntry(BIOMETRIC_WRAP_KEY_ALIAS)
+            if (keyStore.containsAlias(alias)) {
+                keyStore.deleteEntry(alias)
             }
         } catch (_: Exception) {
             // Safe ignore if alias absent

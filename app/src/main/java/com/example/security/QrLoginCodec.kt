@@ -195,9 +195,10 @@ object QrLoginCodec {
         return card
     }
 
-    fun decodeQrFromBitmap(bitmap: Bitmap): String? {
+    fun decodeQrFromBitmap(bitmap: Bitmap): String? = runCatching {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return@runCatching null
         val scaled = scaleDownIfNeeded(bitmap)
-        return try {
+        try {
             val width = scaled.width
             val height = scaled.height
             val pixels = IntArray(width * height)
@@ -209,23 +210,25 @@ object QrLoginCodec {
                 scaled.recycle()
             }
         }
-    }
+    }.getOrNull()
 
     fun decodeQrFromLumaBytes(
         yBytes: ByteArray,
         rowStride: Int,
         width: Int,
         height: Int
-    ): String? {
-        if (width <= 0 || height <= 0 || yBytes.isEmpty()) return null
+    ): String? = runCatching {
+        if (width <= 0 || height <= 0 || rowStride < width || yBytes.isEmpty()) return@runCatching null
         val contiguous = if (rowStride == width && yBytes.size >= width * height) {
             yBytes
         } else {
             ByteArray(width * height).also { dst ->
                 for (row in 0 until height) {
                     val srcOffset = row * rowStride
-                    if (srcOffset + width <= yBytes.size) {
-                        System.arraycopy(yBytes, srcOffset, dst, row * width, width)
+                    if (srcOffset >= yBytes.size) break
+                    val copyLen = minOf(width, yBytes.size - srcOffset)
+                    if (copyLen > 0) {
+                        System.arraycopy(yBytes, srcOffset, dst, row * width, copyLen)
                     }
                 }
             }
@@ -240,8 +243,8 @@ object QrLoginCodec {
             height,
             false
         )
-        return decodeFromLuminanceSource(source)
-    }
+        decodeFromLuminanceSource(source)
+    }.getOrNull()
 
     private fun decodeFromLuminanceSource(source: com.google.zxing.LuminanceSource): String? {
         val hints = mapOf(
