@@ -56,12 +56,25 @@ object QrLoginCodec {
     private val moshi get() = GitHubClientFactory.moshi
     private val secretAdapter by lazy { moshi.adapter(QrLoginSecretPayload::class.java) }
     private val envelopeAdapter by lazy { moshi.adapter(EncryptedQrLoginEnvelope::class.java) }
+    private val metaAdapter by lazy { moshi.adapter(VaultMeta::class.java) }
 
     fun encodeEncryptedQrPayload(
         secret: QrLoginSecretPayload,
         vaultMeta: VaultMeta,
         masterKey: SecretKey
     ): String {
+        val rawKey = masterKey.encoded
+        if (RustCoreBridge.isAvailable && rawKey != null && rawKey.size == 32) {
+            return try {
+                RustCoreBridge.rustEncodeEncryptedLoginQr(
+                    secret = secret,
+                    metaJson = metaAdapter.toJson(vaultMeta),
+                    keyBytes = rawKey
+                )
+            } finally {
+                rawKey.fill(0)
+            }
+        }
         val plaintextJson = secretAdapter.toJson(secret)
         val encrypted = Aes256Crypto.encryptString(plaintextJson, masterKey)
         val envelope = EncryptedQrLoginEnvelope(
@@ -76,6 +89,9 @@ object QrLoginCodec {
     }
 
     fun parseEnvelope(rawQrText: String): Result<EncryptedQrLoginEnvelope> = runCatching {
+        if (RustCoreBridge.isAvailable) {
+            return@runCatching RustCoreBridge.rustParseEncryptedLoginQrEnvelope(rawQrText)
+        }
         val trimmed = rawQrText.trim()
         require(trimmed.startsWith("{") && trimmed.endsWith("}")) {
             "This QR code is not an ObsidianVault Login QR."
@@ -103,6 +119,31 @@ object QrLoginCodec {
         envelope: EncryptedQrLoginEnvelope,
         masterPassword: String
     ): Result<Pair<QrLoginSecretPayload, SecretKeySpec>> = runCatching {
+        if (RustCoreBridge.isAvailable) {
+            val rawJson = envelopeAdapter.toJson(envelope)
+            val decrypted = try {
+                RustCoreBridge.rustDecryptEncryptedLoginQr(rawJson, masterPassword)
+            } catch (e: AEADBadTagException) {
+                throw IllegalArgumentException(
+                    e.message?.takeIf { it.isNotBlank() }
+                        ?: "Incorrect Master Password for this Login QR."
+                )
+            }
+            val keySpec = try {
+                SecretKeySpec(decrypted.derivedKeyBytes, "AES")
+            } finally {
+                decrypted.derivedKeyBytes.fill(0)
+            }
+            val payload = QrLoginSecretPayload(
+                owner = decrypted.owner,
+                repo = decrypted.repo,
+                branch = decrypted.branch,
+                token = decrypted.token,
+                authMethod = decrypted.authMethod,
+                oauthClientId = decrypted.oauthClientId
+            )
+            return@runCatching payload to keySpec
+        }
         require(masterPassword.isNotBlank()) { "Enter your Master Password to decrypt this Login QR." }
 
         val salt = Base64.decode(envelope.s, Base64.NO_WRAP)

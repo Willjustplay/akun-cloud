@@ -1,0 +1,25 @@
+[package]
+name = "obsidian-uniffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Mozilla UniFFI FFI bridge exposing obsidian-core pure-Rust cryptography and Encrypted Login QR codec to Android/Kotlin."
+
+[lib]
+name = "obsidian_uniffi"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[features]
+bindgen-cli = ["uniffi/cli"]
+
+[dependencies]
+obsidian-core = { path = "../obsidian-core", default-features = false }
+serde_json = "1.0"
+thiserror = "2"
+uniffi = "0.28"
+zeroize = "1.8"

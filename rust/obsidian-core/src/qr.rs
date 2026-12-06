@@ -4,18 +4,25 @@ use crate::crypto::{
 };
 use crate::models::GitHubAuthMethod;
 use crate::{VaultError, VaultResult};
+#[cfg(feature = "desktop")]
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+#[cfg(feature = "desktop")]
 use image::{imageops, DynamicImage, GrayImage, ImageBuffer, ImageFormat, Luma, Rgba, RgbaImage};
+#[cfg(feature = "desktop")]
 use qrcode::{EcLevel, QrCode};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+#[cfg(feature = "desktop")]
 use std::io::Cursor;
+#[cfg(feature = "desktop")]
 use std::path::Path;
 
 pub const QR_APP_TAG: &str = "OBSIDIAN_VAULT_QR";
 pub const QR_FORMAT_VERSION: u32 = 1;
 
+#[cfg(feature = "desktop")]
 static BRAND_LOGO_PNG: &[u8] = include_bytes!("../assets/obsidian_vault_logo.png");
+#[cfg(feature = "desktop")]
 static INTER_FONT_TTF: &[u8] = include_bytes!("../assets/inter.ttf");
 
 /// Wire-compatible secret payload stored encrypted inside `OBSIDIAN_VAULT_QR` v1.
@@ -151,6 +158,10 @@ pub fn decrypt_qr_payload(
     }
     Ok((payload, derived_key))
 }
+
+#[cfg(feature = "desktop")]
+mod desktop_imaging {
+    use super::*;
 
 /// Renders a crisp black-on-white QR code RGBA image with quiet zone margin.
 pub fn generate_qr_image(content: &str, size_px: u32) -> VaultResult<RgbaImage> {
@@ -397,3 +408,8 @@ fn stretch_contrast(gray: &GrayImage) -> GrayImage {
         Luma([norm])
     })
 }
+}
+
+#[cfg(feature = "desktop")]
+pub use desktop_imaging::*;
+

@@ -13,12 +13,30 @@ permissions:
 
 jobs:
   build-android:
-    name: Build Android APK
+    name: Build Android APK (with Rust UniFFI Native Core)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Cache Rust Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust -> target"
+          key: android-uniffi
+
+      - name: Build Rust native libraries for Android ABIs (arm64-v8a, armeabi-v7a, x86_64)
+        run: bash rust/scripts/build-android-rust.sh
+
+      - name: Build host Rust native library for Android JVM unit tests
+        working-directory: rust
+        run: cargo build -p obsidian-uniffi --release --lib
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -45,17 +63,29 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Build Debug APK
+      - name: Run Android & Rust UniFFI unit tests + Build Debug APK
         env:
           GITHUB_OAUTH_CLIENT_ID: ${{ secrets.GITHUB_OAUTH_CLIENT_ID }}
-        run: gradle assembleDebug --console=plain --no-daemon
+        run: gradle testDebugUnitTest assembleDebug --console=plain --no-daemon
+
+      - name: Verify Rust .so native libraries inside APK
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          unzip -l "$APK" | grep -E "libobsidian_uniffi\.so|libjnidispatch\.so"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            unzip -l "$APK" | grep -q "lib/$abi/libobsidian_uniffi.so" || {
+              echo "ERROR: Missing lib/$abi/libobsidian_uniffi.so in APK!" >&2
+              exit 1
+            }
+          done
+          echo "Verified all 3 Rust Android ABI native libraries inside APK!"
 
       - name: Prepare Android APK artifact
         run: |
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${{ github.ref_name }}"
           else
-            TAG="v1.3.0-debug"
+            TAG="v1.4.0-debug"
           fi
           mkdir -p dist-android
           APK_NAME="ObsidianVault-${TAG}.apk"
@@ -102,7 +132,7 @@ jobs:
           if ("${{ github.ref }}".StartsWith("refs/tags/")) {
             $TAG = "${{ github.ref_name }}"
           } else {
-            $TAG = "v1.3.0-debug"
+            $TAG = "v1.4.0-debug"
           }
           New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
           $EXE_NAME = "ObsidianVault-$TAG-Windows-x64.exe"
@@ -141,7 +171,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${{ github.ref_name }}"
           else
-            TAG="v1.3.0-debug"
+            TAG="v1.4.0-debug"
           fi
 
           APK_NAME=$(cat release-assets/android.filename | tr -d '\r\n')
@@ -152,15 +182,19 @@ jobs:
           NOTES=$(cat <<EOF
           ## ObsidianVault ($TAG)
 
-          ### Android APK
+          ### Unified Rust Core (Android + Windows)
+          Both Android and Windows now share the exact same **\`obsidian-core\`** pure-Rust cryptographic engine (\`AES-256-GCM\`, \`PBKDF2-HMAC-SHA256\`, \`Zeroize\` RAM wiping, Password Generator, and Encrypted Login QR codec).
+
+          ### Android APK (Rust UniFFI Native Core)
           - **File:** \`$APK_NAME\`
           - **Package:** \`com.aistudio.obsidianvault.kxqvnm\`
+          - **Native ABIs:** \`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\` (\`libobsidian_uniffi.so\`, 16 KB Android 15/16 page aligned)
           - **SHA-256:** \`$APK_SHA\`
 
           ### Windows x64 Native Rust Executable
           - **File:** \`$EXE_NAME\`
           - **Engine:** Pure Rust (\`obsidian-core\` + \`eframe/egui\`, Windows DPAPI token store, Zeroizing RAM MasterKey)
-          - **Compatibility:** 100% compatible with Android encrypted GitHub cloud vaults & Encrypted Login QR PNGs
+          - **Compatibility:** 100% wire-compatible with Android encrypted GitHub cloud vaults & Encrypted Login QR PNGs
           - **SHA-256:** \`$EXE_SHA\`
 
           - **Commit:** \`${{ github.sha }}\`

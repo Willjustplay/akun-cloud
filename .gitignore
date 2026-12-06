@@ -17,4 +17,7 @@ local.properties
 .env
 debug.keystore
 /rust/target
+/app/src/main/jniLibs/
+/app/src/test/resources/linux-x86-64/
+
 

@@ -257,6 +257,7 @@ fun SecurityScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(12.dp))
+                    SpecRow("Crypto Engine", com.example.security.RustCoreBridge.engineShortLabel)
                     SpecRow("Cipher Suite", "AES-256-GCM (NoPadding)")
                     SpecRow("Authentication Tag", "128-bit GMAC Integrity")
                     SpecRow("Nonce / IV", "Unique 96-bit SecureRandom per write")

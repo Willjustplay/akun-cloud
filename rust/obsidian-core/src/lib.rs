@@ -1,8 +1,11 @@
 pub mod crypto;
+#[cfg(feature = "desktop")]
 pub mod github;
 pub mod models;
 pub mod qr;
+#[cfg(feature = "desktop")]
 pub mod storage;
+#[cfg(feature = "desktop")]
 pub mod vault;
 
 use thiserror::Error;
@@ -41,4 +44,12 @@ pub fn built_in_github_oauth_client_id() -> &'static str {
     option_env!("GITHUB_OAUTH_CLIENT_ID")
         .unwrap_or("")
         .trim()
+}
+
+/// Returns human-readable Rust engine banner for diagnostics & UI badges.
+pub fn engine_version_banner() -> String {
+    format!(
+        "Rust obsidian-core v{} (AES-256-GCM · Zeroize)",
+        env!("CARGO_PKG_VERSION")
+    )
 }

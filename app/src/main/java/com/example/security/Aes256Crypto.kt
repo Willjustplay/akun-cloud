@@ -53,14 +53,30 @@ object Aes256Crypto {
     private const val CANARY_PLAINTEXT = "OBSIDIAN_VAULT_KEY_VERIFIED_V1"
 
     private val secureRandom = SecureRandom()
+    private val metaAdapter by lazy {
+        com.example.data.remote.GitHubClientFactory.moshi.adapter(VaultMeta::class.java)
+    }
 
-    fun generateSalt(): ByteArray = ByteArray(SALT_LENGTH_BYTES).also { secureRandom.nextBytes(it) }
+    fun generateSalt(): ByteArray {
+        if (RustCoreBridge.isAvailable) {
+            return RustCoreBridge.rustGenerateSalt()
+        }
+        return ByteArray(SALT_LENGTH_BYTES).also { secureRandom.nextBytes(it) }
+    }
 
     fun deriveKey(
         password: CharArray,
         salt: ByteArray,
         iterations: Int = DEFAULT_ITERATIONS
     ): SecretKeySpec {
+        if (RustCoreBridge.isAvailable) {
+            val keyBytes = RustCoreBridge.rustDeriveKeyBytes(password, salt, iterations)
+            return try {
+                SecretKeySpec(keyBytes, "AES")
+            } finally {
+                keyBytes.fill(0)
+            }
+        }
         val spec = PBEKeySpec(password, salt, iterations, KEY_LENGTH_BITS)
         return try {
             val factory = SecretKeyFactory.getInstance(KDF_ALGORITHM)
@@ -72,6 +88,15 @@ object Aes256Crypto {
     }
 
     fun createVaultMeta(masterKey: SecretKey, salt: ByteArray, iterations: Int = DEFAULT_ITERATIONS): VaultMeta {
+        val rawKey = masterKey.encoded
+        if (RustCoreBridge.isAvailable && rawKey != null && rawKey.size == 32) {
+            val json = try {
+                RustCoreBridge.rustCreateVaultMetaJson(rawKey, salt, iterations)
+            } finally {
+                rawKey.fill(0)
+            }
+            metaAdapter.fromJson(json)?.let { return it }
+        }
         val canary = encryptString(CANARY_PLAINTEXT, masterKey)
         return VaultMeta(
             version = 1,
@@ -84,6 +109,14 @@ object Aes256Crypto {
     }
 
     fun verifyKeyAgainstMeta(masterKey: SecretKey, meta: VaultMeta): Boolean {
+        val rawKey = masterKey.encoded
+        if (RustCoreBridge.isAvailable && rawKey != null && rawKey.size == 32) {
+            return try {
+                RustCoreBridge.rustVerifyKeyAgainstMetaJson(rawKey, metaAdapter.toJson(meta))
+            } finally {
+                rawKey.fill(0)
+            }
+        }
         return try {
             val decrypted = decryptString(meta.verificationCanary, masterKey)
             decrypted == CANARY_PLAINTEXT
@@ -93,6 +126,14 @@ object Aes256Crypto {
     }
 
     fun encrypt(plaintext: ByteArray, key: SecretKey): EncryptedEnvelope {
+        val rawKey = key.encoded
+        if (RustCoreBridge.isAvailable && rawKey != null && rawKey.size == 32) {
+            return try {
+                RustCoreBridge.rustEncrypt(plaintext, rawKey)
+            } finally {
+                rawKey.fill(0)
+            }
+        }
         val iv = ByteArray(IV_LENGTH_BYTES).also { secureRandom.nextBytes(it) }
         val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
@@ -106,6 +147,14 @@ object Aes256Crypto {
     }
 
     fun decrypt(envelope: EncryptedEnvelope, key: SecretKey): ByteArray {
+        val rawKey = key.encoded
+        if (RustCoreBridge.isAvailable && rawKey != null && rawKey.size == 32) {
+            return try {
+                RustCoreBridge.rustDecrypt(envelope, rawKey)
+            } finally {
+                rawKey.fill(0)
+            }
+        }
         val iv = Base64.decode(envelope.iv, Base64.NO_WRAP)
         val ciphertext = Base64.decode(envelope.ct, Base64.NO_WRAP)
         val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
@@ -123,6 +172,9 @@ object Aes256Crypto {
         Base64.decode(meta.saltBase64, Base64.NO_WRAP)
 
     fun evaluatePasswordStrength(password: String): PasswordStrengthResult {
+        if (RustCoreBridge.isAvailable) {
+            return RustCoreBridge.rustEvaluatePasswordStrength(password)
+        }
         if (password.isEmpty()) {
             return PasswordStrengthResult(0.0, 0f, StrengthLevel.WEAK)
         }
@@ -152,6 +204,16 @@ object Aes256Crypto {
         includeSymbols: Boolean,
         excludeAmbiguous: Boolean
     ): String {
+        if (RustCoreBridge.isAvailable) {
+            return RustCoreBridge.rustGeneratePassword(
+                length = length,
+                includeUppercase = includeUppercase,
+                includeLowercase = includeLowercase,
+                includeDigits = includeDigits,
+                includeSymbols = includeSymbols,
+                excludeAmbiguous = excludeAmbiguous
+            )
+        }
         val upper = if (excludeAmbiguous) "ABCDEFGHJKLMNPQRSTUVWXYZ" else "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
         val lower = if (excludeAmbiguous) "abcdefghijkmnopqrstuvwxyz" else "abcdefghijklmnopqrstuvwxyz"
         val digits = if (excludeAmbiguous) "23456789" else "0123456789"

@@ -167,7 +167,13 @@ fun AuthLockScreen(
                 color = MaterialTheme.colorScheme.onBackground
             )
             Spacer(modifier = Modifier.height(6.dp))
-            CryptoStatusPill(label = "AES-256-GCM · PBKDF2-SHA256 · GITHUB SYNC")
+            CryptoStatusPill(
+                label = if (com.example.security.RustCoreBridge.isAvailable) {
+                    "RUST CORE · AES-256-GCM · GITHUB SYNC"
+                } else {
+                    "AES-256-GCM · PBKDF2-SHA256 · GITHUB SYNC"
+                }
+            )
             Spacer(modifier = Modifier.height(24.dp))
 
             if (uiState.isInitialized) {

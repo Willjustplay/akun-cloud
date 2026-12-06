@@ -31,8 +31,8 @@ android {
     applicationId = "com.aistudio.obsidianvault.kxqvnm"
     minSdk = 24
     targetSdk = 36
-    versionCode = 7
-    versionName = "1.3.0"
+    versionCode = 8
+    versionName = "1.4.0"
 
     val escapedOAuthClientId = resolveGitHubOAuthClientId(rootDir)
       .replace("\\", "\\\\")
@@ -83,7 +83,17 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { test ->
+        val rustReleaseDir = File(rootDir, "rust/target/release")
+        if (rustReleaseDir.isDirectory) {
+          test.systemProperty("jna.library.path", rustReleaseDir.absolutePath)
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -114,6 +124,7 @@ dependencies {
   implementation(libs.androidx.camera.lifecycle)
   implementation(libs.androidx.camera.view)
   implementation(libs.zxing.core)
+  implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)
@@ -152,6 +163,7 @@ dependencies {
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
+  testImplementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@jar")
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
