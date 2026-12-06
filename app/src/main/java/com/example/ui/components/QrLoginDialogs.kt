@@ -1,15 +1,22 @@
 package com.example.ui.components
 
 import android.Manifest
+import android.app.Activity
+import android.content.ContentUris
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
+import android.util.Size
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -21,18 +28,24 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -70,10 +83,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -341,6 +356,27 @@ fun QrCodeScannerDialog(
     }
     var scanError by remember { mutableStateOf<String?>(null) }
     var isDecodingGallery by remember { mutableStateOf(false) }
+    var showInAppGalleryPicker by remember { mutableStateOf(false) }
+
+    fun handlePickedImageUri(uri: Uri?) {
+        if (uri == null) return
+        scope.launch {
+            isDecodingGallery = true
+            scanError = null
+            val decoded = decodeQrFromGalleryUri(context, uri)
+            isDecodingGallery = false
+            if (decoded == null) {
+                scanError = "No QR code found in the selected image. Choose a clearer QR photo or recovery PNG."
+            } else {
+                val validationErr = onValidateQr(decoded)
+                if (validationErr == null) {
+                    onDismiss()
+                } else {
+                    scanError = validationErr
+                }
+            }
+        }
+    }
 
     // Refresh camera permission automatically if user returns from Android Settings
     DisposableEffect(lifecycleOwner) {
@@ -369,27 +405,86 @@ fun QrCodeScannerDialog(
         }
     }
 
-    val galleryLauncher = rememberLauncherForActivityResult(
+    // Tier 1: Modern Android Photo Picker (Android 11+ / 13-16 — does not require DocumentsUI)
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        handlePickedImageUri(uri)
+    }
+
+    // Tier 2: Direct OEM Gallery ACTION_PICK (MIUI/HyperOS, Samsung, ColorOS, Google Photos)
+    val actionPickLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            handlePickedImageUri(result.data?.data)
+        }
+    }
+
+    // Tier 3: SAF OpenDocument
+    val openDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        handlePickedImageUri(uri)
+    }
+
+    // Tier 4: Legacy GetContent
+    val getContentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                isDecodingGallery = true
-                scanError = null
-                val decoded = decodeQrFromGalleryUri(context, uri)
-                isDecodingGallery = false
-                if (decoded == null) {
-                    scanError = "No QR code found in the selected image. Choose a clearer QR photo or recovery PNG."
-                } else {
-                    val validationErr = onValidateQr(decoded)
-                    if (validationErr == null) {
-                        onDismiss()
-                    } else {
-                        scanError = validationErr
-                    }
-                }
-            }
+        handlePickedImageUri(uri)
+    }
+
+    fun launchBestGalleryPicker() {
+        scanError = null
+
+        // Tier 1: Android Photo Picker
+        if (runCatching { ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context) }.getOrDefault(false)) {
+            val launched = runCatching {
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+                true
+            }.getOrDefault(false)
+            if (launched) return
         }
+
+        // Tier 2: Direct Gallery ACTION_PICK
+        val pickIntent = Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI).apply {
+            type = "image/*"
+        }
+        val pickLaunched = runCatching {
+            actionPickLauncher.launch(pickIntent)
+            true
+        }.getOrDefault(false)
+        if (pickLaunched) return
+
+        // Tier 3: SAF OpenDocument
+        val openDocLaunched = runCatching {
+            openDocumentLauncher.launch(arrayOf("image/*"))
+            true
+        }.getOrDefault(false)
+        if (openDocLaunched) return
+
+        // Tier 4: Legacy GetContent
+        val getContentLaunched = runCatching {
+            getContentLauncher.launch("image/*")
+            true
+        }.getOrDefault(false)
+        if (getContentLaunched) return
+
+        // Tier 5: Built-in MediaStore Gallery Picker (works even with zero external gallery/file picker apps!)
+        showInAppGalleryPicker = true
+    }
+
+    if (showInAppGalleryPicker) {
+        InAppQrImagePickerDialog(
+            onImageSelected = { uri ->
+                showInAppGalleryPicker = false
+                handlePickedImageUri(uri)
+            },
+            onDismiss = { showInAppGalleryPicker = false }
+        )
     }
 
     Dialog(
@@ -536,13 +631,7 @@ fun QrCodeScannerDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
                 OutlinedButton(
-                    onClick = {
-                        runCatching {
-                            galleryLauncher.launch("image/*")
-                        }.onFailure {
-                            scanError = "No gallery or file picker available on this device."
-                        }
-                    },
+                    onClick = { launchBestGalleryPicker() },
                     enabled = !isDecodingGallery,
                     border = BorderStroke(1.dp, SyncCyan.copy(alpha = 0.6f)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = SyncCyan),
@@ -555,6 +644,24 @@ fun QrCodeScannerDialog(
                     Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Pick QR Image from Gallery", fontWeight = FontWeight.Medium)
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                TextButton(
+                    onClick = {
+                        scanError = null
+                        showInAppGalleryPicker = true
+                    },
+                    enabled = !isDecodingGallery,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("qr_open_builtin_gallery_button")
+                ) {
+                    Text(
+                        text = "Browse Saved QR Photos (Built-in)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -782,6 +889,325 @@ private fun QrScannerOverlayFrame(modifier: Modifier = Modifier) {
     }
 }
 
+private data class DeviceGalleryImage(
+    val uri: Uri,
+    val displayName: String,
+    val isObsidianQrMatch: Boolean
+)
+
+@Composable
+private fun InAppQrImagePickerDialog(
+    onImageSelected: (Uri) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasMediaPermission by remember {
+        mutableStateOf(AppPermissionsHelper.hasMediaReadPermission(context))
+    }
+    var isLoading by remember { mutableStateOf(true) }
+    var images by remember { mutableStateOf<List<DeviceGalleryImage>>(emptyList()) }
+
+    val mediaPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_IMAGES
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+
+    val mediaPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMediaPermission = granted
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasMediaPermission = AppPermissionsHelper.hasMediaReadPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(hasMediaPermission) {
+        if (hasMediaPermission) {
+            isLoading = true
+            images = queryRecentGalleryImages(context)
+            isLoading = false
+        } else {
+            isLoading = false
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, SyncCyan.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .testTag("in_app_qr_gallery_dialog")
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.PhotoLibrary,
+                            contentDescription = null,
+                            tint = SyncCyan,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Select QR Photo",
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = "Close gallery")
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Saved ObsidianVault Login QR images are listed first. Tap any image to scan.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                when {
+                    !hasMediaPermission -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "Photos permission is needed to browse images directly inside the app.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(
+                                onClick = {
+                                    runCatching { mediaPermLauncher.launch(mediaPermission) }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = VaultEmerald,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Grant Photos Permission")
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            TextButton(onClick = { AppPermissionsHelper.openAppSettings(context) }) {
+                                Text("Open App Settings")
+                            }
+                        }
+                    }
+
+                    isLoading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(240.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = SyncCyan)
+                        }
+                    }
+
+                    images.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(200.dp)
+                                .padding(16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No photos found on this device yet. Save an Encrypted Login QR PNG first or scan with the camera.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    else -> {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            contentPadding = PaddingValues(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 180.dp, max = 380.dp)
+                        ) {
+                            items(images, key = { it.uri.toString() }) { img ->
+                                GalleryImageThumbTile(
+                                    image = img,
+                                    onClick = { onImageSelected(img.uri) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryImageThumbTile(
+    image: DeviceGalleryImage,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    var thumb by remember(image.uri) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(image.uri) {
+        thumb = loadGalleryThumbnail(context, image.uri)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.background,
+        border = BorderStroke(
+            width = if (image.isObsidianQrMatch) 1.5.dp else 1.dp,
+            color = if (image.isObsidianQrMatch) VaultEmerald else MaterialTheme.colorScheme.outline
+        ),
+        modifier = Modifier
+            .aspectRatio(1f)
+            .clickable(onClick = onClick)
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            val bmp = thumb
+            if (bmp != null && !bmp.isRecycled) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = image.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.QrCode2,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = if (image.isObsidianQrMatch) "QR · ${image.displayName}" else image.displayName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (image.isObsidianQrMatch) VaultEmerald else Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+private suspend fun queryRecentGalleryImages(
+    context: Context,
+    maxItems: Int = 90
+): List<DeviceGalleryImage> = withContext(Dispatchers.IO) {
+    runCatching {
+        val resolver = context.contentResolver
+        val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            arrayOf(
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.RELATIVE_PATH
+            )
+        } else {
+            arrayOf(
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME
+            )
+        }
+
+        val collected = mutableListOf<DeviceGalleryImage>()
+        resolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            projection,
+            null,
+            null,
+            "${MediaStore.Images.Media.DATE_ADDED} DESC"
+        )?.use { cursor ->
+            val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+            val nameIdx = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+            val pathIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+            } else -1
+
+            while (cursor.moveToNext() && collected.size < maxItems) {
+                val id = cursor.getLong(idIdx)
+                val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else "image_$id"
+                val relPath = if (pathIdx >= 0) cursor.getString(pathIdx).orEmpty() else ""
+                val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                val isQrMatch = name.contains("ObsidianVault", ignoreCase = true) ||
+                    name.contains("LoginQR", ignoreCase = true) ||
+                    name.contains("login-qr", ignoreCase = true) ||
+                    relPath.contains("ObsidianVault", ignoreCase = true)
+                collected.add(DeviceGalleryImage(uri = uri, displayName = name, isObsidianQrMatch = isQrMatch))
+            }
+        }
+        // Surface ObsidianVault QR PNG cards at the top while keeping newest-first order within each group
+        collected.sortedByDescending { it.isObsidianQrMatch }
+    }.getOrDefault(emptyList())
+}
+
+private suspend fun loadGalleryThumbnail(context: Context, uri: Uri): Bitmap? =
+    withContext(Dispatchers.IO) {
+        runCatching {
+            val resolver = context.contentResolver
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching { resolver.loadThumbnail(uri, Size(240, 240), null) }.getOrNull()
+                    ?.let { return@runCatching it }
+            }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            var sample = 1
+            while (maxDim / sample > 300) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        }.getOrNull()
+    }
+
 private suspend fun decodeQrFromGalleryUri(context: Context, uri: Uri): String? =
     withContext(Dispatchers.IO) {
         runCatching {
@@ -790,13 +1216,22 @@ private suspend fun decodeQrFromGalleryUri(context: Context, uri: Uri): String? 
             resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
             val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
             var sampleSize = 1
-            while (maxDim / sampleSize > 2000) {
+            while (maxDim > 0 && maxDim / sampleSize > 2000) {
                 sampleSize *= 2
             }
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val bitmap = resolver.openInputStream(uri)?.use {
+            val streamBitmap = resolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, decodeOpts)
+            }
+            val bitmap = streamBitmap ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(resolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            } else {
+                null
             } ?: return@runCatching null
+
             try {
                 QrLoginCodec.decodeQrFromBitmap(bitmap)
             } finally {
