@@ -31,8 +31,8 @@ android {
     applicationId = "com.aistudio.obsidianvault.kxqvnm"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "1.2.3"
+    versionCode = 7
+    versionName = "1.3.0"
 
     val escapedOAuthClientId = resolveGitHubOAuthClientId(rootDir)
       .replace("\\", "\\\\")

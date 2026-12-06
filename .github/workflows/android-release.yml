@@ -1,4 +1,4 @@
-name: Build & Release Android APK
+name: Build & Release ObsidianVault (Android + Windows)
 
 on:
   push:
@@ -12,8 +12,8 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build Debug APK
+  build-android:
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -50,50 +50,128 @@ jobs:
           GITHUB_OAUTH_CLIENT_ID: ${{ secrets.GITHUB_OAUTH_CLIENT_ID }}
         run: gradle assembleDebug --console=plain --no-daemon
 
-      - name: Prepare APK artifact
-        id: apk
+      - name: Prepare Android APK artifact
         run: |
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${{ github.ref_name }}"
           else
-            TAG="v1.2.3-debug"
+            TAG="v1.3.0-debug"
           fi
+          mkdir -p dist-android
           APK_NAME="ObsidianVault-${TAG}.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
-          SHA256=$(sha256sum "$APK_NAME" | awk '{print $1}')
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "name=$APK_NAME" >> "$GITHUB_OUTPUT"
-          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/debug/app-debug.apk "dist-android/$APK_NAME"
+          sha256sum "dist-android/$APK_NAME" | awk '{print $1}' > dist-android/android.sha256
+          echo "$APK_NAME" > dist-android/android.filename
 
-      - name: Upload APK workflow artifact
+      - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ObsidianVault-debug-apk
-          path: ${{ steps.apk.outputs.name }}
+          name: ObsidianVault-android-apk
+          path: dist-android/*
           if-no-files-found: error
 
+  build-windows:
+    name: Build Windows Native Rust (.exe)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust -> target"
+
+      - name: Run Rust Core & Windows DPAPI tests
+        working-directory: rust
+        run: cargo test --workspace
+
+      - name: Build Windows Release executable
+        working-directory: rust
+        env:
+          GITHUB_OAUTH_CLIENT_ID: ${{ secrets.GITHUB_OAUTH_CLIENT_ID }}
+        run: cargo build --release --bin ObsidianVault
+
+      - name: Prepare Windows EXE artifact
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}".StartsWith("refs/tags/")) {
+            $TAG = "${{ github.ref_name }}"
+          } else {
+            $TAG = "v1.3.0-debug"
+          }
+          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
+          $EXE_NAME = "ObsidianVault-$TAG-Windows-x64.exe"
+          Copy-Item "rust/target/release/ObsidianVault.exe" "dist-windows/$EXE_NAME"
+          $SHA256 = (Get-FileHash "dist-windows/$EXE_NAME" -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "dist-windows/windows.sha256" -Value $SHA256 -NoNewline
+          Set-Content -Path "dist-windows/windows.filename" -Value $EXE_NAME -NoNewline
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ObsidianVault-windows-exe
+          path: dist-windows/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-android, build-windows]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
       - name: Publish GitHub Release
-        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ steps.apk.outputs.tag }}"
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v1.3.0-debug"
+          fi
+
+          APK_NAME=$(cat release-assets/android.filename | tr -d '\r\n')
+          APK_SHA=$(cat release-assets/android.sha256 | tr -d '\r\n')
+          EXE_NAME=$(cat release-assets/windows.filename | tr -d '\r\n')
+          EXE_SHA=$(cat release-assets/windows.sha256 | tr -d '\r\n')
 
           NOTES=$(cat <<EOF
           ## ObsidianVault ($TAG)
 
+          ### Android APK
+          - **File:** \`$APK_NAME\`
           - **Package:** \`com.aistudio.obsidianvault.kxqvnm\`
+          - **SHA-256:** \`$APK_SHA\`
+
+          ### Windows x64 Native Rust Executable
+          - **File:** \`$EXE_NAME\`
+          - **Engine:** Pure Rust (\`obsidian-core\` + \`eframe/egui\`, Windows DPAPI token store, Zeroizing RAM MasterKey)
+          - **Compatibility:** 100% compatible with Android encrypted GitHub cloud vaults & Encrypted Login QR PNGs
+          - **SHA-256:** \`$EXE_SHA\`
+
           - **Commit:** \`${{ github.sha }}\`
-          - **Build Type:** Debug APK
-          - **SHA-256:** \`${{ steps.apk.outputs.sha256 }}\`
           EOF
           )
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${{ steps.apk.outputs.name }}" --clobber
+            gh release upload "$TAG" "release-assets/$APK_NAME" "release-assets/$EXE_NAME" --clobber
             gh release edit "$TAG" --notes "$NOTES"
           else
-            gh release create "$TAG" "${{ steps.apk.outputs.name }}" \
+            gh release create "$TAG" "release-assets/$APK_NAME" "release-assets/$EXE_NAME" \
               --target "${{ github.sha }}" \
               --title "ObsidianVault $TAG" \
               --notes "$NOTES"
