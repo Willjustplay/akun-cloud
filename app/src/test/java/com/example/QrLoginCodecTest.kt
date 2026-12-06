@@ -92,7 +92,21 @@ class QrLoginCodecTest {
         assertNotNull("Recovery card bitmap must decode cleanly", decodedFromCard)
         assertEquals(qrJson, decodedFromCard)
 
-        val envelope = QrLoginCodec.parseEnvelope(decodedFromCard!!).getOrThrow()
+        // 3) Full Recovery Card PNG with brand logo header roundtrip
+        val mockLogo = android.graphics.Bitmap.createBitmap(128, 128, android.graphics.Bitmap.Config.ARGB_8888)
+        mockLogo.eraseColor(android.graphics.Color.DKGRAY)
+        val brandedCardBitmap = QrLoginCodec.generateRecoveryCardBitmap(
+            qrContent = qrJson,
+            qrSizePx = 640,
+            brandLogoBitmap = mockLogo
+        )
+        mockLogo.recycle()
+        val decodedFromBrandedCard = QrLoginCodec.decodeQrFromBitmap(brandedCardBitmap)
+        brandedCardBitmap.recycle()
+        assertNotNull("Branded recovery card bitmap must decode cleanly", decodedFromBrandedCard)
+        assertEquals(qrJson, decodedFromBrandedCard)
+
+        val envelope = QrLoginCodec.parseEnvelope(decodedFromBrandedCard!!).getOrThrow()
         val (restored, _) = QrLoginCodec.decryptQrPayload(envelope, masterPassword).getOrThrow()
         assertEquals(secret, restored)
     }

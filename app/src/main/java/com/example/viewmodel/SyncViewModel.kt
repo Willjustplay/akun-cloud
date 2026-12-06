@@ -3,6 +3,7 @@ package com.example.viewmodel
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -11,6 +12,7 @@ import android.provider.MediaStore
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.R
 import com.example.data.model.SyncLogEntry
 import com.example.data.repository.GitHubOAuthRepository
 import com.example.data.repository.GitHubSyncRepository
@@ -137,7 +139,17 @@ class SyncViewModel(
                 runCatching {
                     val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                     val fileName = "ObsidianVault_LoginQR_$timestamp.png"
-                    val bitmap = QrLoginCodec.generateRecoveryCardBitmap(qrPayload)
+                    val brandLogo = runCatching {
+                        BitmapFactory.decodeResource(context.resources, R.drawable.obsidian_vault_logo)
+                    }.getOrNull()
+                    val bitmap = try {
+                        QrLoginCodec.generateRecoveryCardBitmap(
+                            qrContent = qrPayload,
+                            brandLogoBitmap = brandLogo
+                        )
+                    } finally {
+                        brandLogo?.recycle()
+                    }
                     try {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             val resolver = context.contentResolver
@@ -226,7 +238,17 @@ class SyncViewModel(
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val bitmap = QrLoginCodec.generateRecoveryCardBitmap(qrPayload)
+                    val brandLogo = runCatching {
+                        BitmapFactory.decodeResource(context.resources, R.drawable.obsidian_vault_logo)
+                    }.getOrNull()
+                    val bitmap = try {
+                        QrLoginCodec.generateRecoveryCardBitmap(
+                            qrContent = qrPayload,
+                            brandLogoBitmap = brandLogo
+                        )
+                    } finally {
+                        brandLogo?.recycle()
+                    }
                     try {
                         context.contentResolver.openOutputStream(targetUri)?.use { out ->
                             check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {

@@ -146,7 +146,7 @@ fun PermissionGateScreen(
                 .padding(horizontal = 20.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            ObsidianShieldEmblem(size = 82.dp)
+            ObsidianShieldEmblem(size = 96.dp)
             Spacer(modifier = Modifier.height(14.dp))
             Text(
                 text = stringResource(R.string.app_name),

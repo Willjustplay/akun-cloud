@@ -7,7 +7,7 @@ import android.content.Context
 import android.os.Build
 import android.os.PersistableBundle
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -39,16 +40,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.model.SyncStatus
 import com.example.data.model.VaultCategory
 import com.example.security.PasswordStrengthResult
@@ -63,9 +65,7 @@ import com.example.ui.theme.WarningAmber
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 fun copyToClipboard(context: Context, label: String, text: String, isSensitive: Boolean = true) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -139,70 +139,41 @@ fun ObsidianCard(
 @Composable
 fun ObsidianShieldEmblem(
     size: Dp = 76.dp,
-    accentColor: Color = MaterialTheme.colorScheme.primary,
-    secondaryAccent: Color = MaterialTheme.colorScheme.secondary
+    accentColor: Color = NoteViolet,
+    secondaryAccent: Color = MaterialTheme.colorScheme.secondary,
+    showGlow: Boolean = true
 ) {
-    Canvas(modifier = Modifier.size(size)) {
-        if (this.size.minDimension <= 0f) return@Canvas
-        val cx = this.size.width / 2f
-        val cy = this.size.height / 2f
-        val radius = (this.size.minDimension * 0.44f).coerceAtLeast(1f)
-        val glowRadius = (this.size.minDimension * 0.5f).coerceAtLeast(1f)
-
-        // Soft radial obsidian glow
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(accentColor.copy(alpha = 0.28f), Color.Transparent),
-                center = Offset(cx, cy),
-                radius = glowRadius
-            ),
-            radius = glowRadius,
-            center = Offset(cx, cy)
+    Box(
+        modifier = Modifier
+            .size(size)
+            .drawBehind {
+                if (showGlow && this.size.minDimension > 0f) {
+                    val cx = this.size.width / 2f
+                    val cy = this.size.height / 2f
+                    val glowRadius = (this.size.minDimension * 0.56f).coerceAtLeast(1f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = 0.24f),
+                                secondaryAccent.copy(alpha = 0.08f),
+                                Color.Transparent
+                            ),
+                            center = Offset(cx, cy),
+                            radius = glowRadius
+                        ),
+                        radius = glowRadius,
+                        center = Offset(cx, cy)
+                    )
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.obsidian_vault_logo),
+            contentDescription = "ObsidianVault logo",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize()
         )
-
-        // Outer hexagon path
-        val hexPath = Path()
-        for (i in 0 until 6) {
-            val angleRad = Math.toRadians((60 * i - 90).toDouble())
-            val x = cx + radius * cos(angleRad).toFloat()
-            val y = cy + radius * sin(angleRad).toFloat()
-            if (i == 0) hexPath.moveTo(x, y) else hexPath.lineTo(x, y)
-        }
-        hexPath.close()
-
-        drawPath(
-            path = hexPath,
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFF1F2A3D), Color(0xFF0E131C)),
-                start = Offset(0f, 0f),
-                end = Offset(this.size.width, this.size.height)
-            )
-        )
-        drawPath(
-            path = hexPath,
-            brush = Brush.linearGradient(
-                colors = listOf(accentColor, secondaryAccent),
-                start = Offset(0f, 0f),
-                end = Offset(this.size.width, this.size.height)
-            ),
-            style = Stroke(width = this.size.minDimension * 0.045f, cap = StrokeCap.Round)
-        )
-
-        // Glowing keyhole circle + stem
-        val holeRadius = radius * 0.24f
-        drawCircle(
-            color = accentColor,
-            radius = holeRadius,
-            center = Offset(cx, cy - radius * 0.14f)
-        )
-        val stemPath = Path().apply {
-            moveTo(cx - holeRadius * 0.55f, cy - radius * 0.02f)
-            lineTo(cx + holeRadius * 0.55f, cy - radius * 0.02f)
-            lineTo(cx + holeRadius * 0.85f, cy + radius * 0.44f)
-            lineTo(cx - holeRadius * 0.85f, cy + radius * 0.44f)
-            close()
-        }
-        drawPath(path = stemPath, color = accentColor)
     }
 }
 

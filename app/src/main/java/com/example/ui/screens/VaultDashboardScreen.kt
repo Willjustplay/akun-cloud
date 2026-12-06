@@ -114,13 +114,19 @@ fun VaultDashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.headlineLarge
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        CryptoStatusPill(label = "AES-256-GCM UNLOCKED")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ObsidianShieldEmblem(size = 44.dp)
+                        Column {
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.headlineLarge
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            CryptoStatusPill(label = "AES-256-GCM UNLOCKED")
+                        }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Surface(
@@ -312,7 +318,7 @@ fun VaultDashboardScreen(
                                 .padding(vertical = 24.dp, horizontal = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            ObsidianShieldEmblem(size = 64.dp)
+                            ObsidianShieldEmblem(size = 76.dp)
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
                                 text = if (uiState.allItems.isEmpty()) {

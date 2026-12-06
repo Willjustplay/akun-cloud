@@ -159,7 +159,7 @@ fun AuthLockScreen(
                 .padding(horizontal = 20.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            ObsidianShieldEmblem(size = 86.dp)
+            ObsidianShieldEmblem(size = 104.dp)
             Spacer(modifier = Modifier.height(14.dp))
             Text(
                 text = stringResource(R.string.app_name),

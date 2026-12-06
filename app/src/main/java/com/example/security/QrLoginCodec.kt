@@ -157,10 +157,18 @@ object QrLoginCodec {
         }
     }
 
-    fun generateRecoveryCardBitmap(qrContent: String, qrSizePx: Int = 760): Bitmap {
+    fun generateRecoveryCardBitmap(
+        qrContent: String,
+        qrSizePx: Int = 760,
+        brandLogoBitmap: Bitmap? = null
+    ): Bitmap {
         val qrBitmap = generateQrBitmap(qrContent, qrSizePx)
         val padding = 64
-        val headerHeight = 124
+        val validLogo = brandLogoBitmap?.takeIf {
+            !it.isRecycled && it.width > 0 && it.height > 0
+        }
+        val logoSize = if (validLogo != null) 108 else 0
+        val headerHeight = if (validLogo != null) 232 else 124
         val footerHeight = 92
         val totalWidth = qrSizePx + (padding * 2)
         val totalHeight = qrSizePx + headerHeight + footerHeight + padding
@@ -182,8 +190,22 @@ object QrLoginCodec {
         }
 
         val cx = totalWidth / 2f
-        canvas.drawText("ObsidianVault · Encrypted Login QR", cx, 64f, titlePaint)
-        canvas.drawText("AES-256-GCM Protected · Master Password Required", cx, 104f, subtitlePaint)
+        val titleY: Float
+        val subtitleY: Float
+        if (validLogo != null) {
+            val left = ((totalWidth - logoSize) / 2f).toInt()
+            val top = 28
+            val destRect = android.graphics.Rect(left, top, left + logoSize, top + logoSize)
+            val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(validLogo, null, destRect, logoPaint)
+            titleY = 176f
+            subtitleY = 212f
+        } else {
+            titleY = 64f
+            subtitleY = 104f
+        }
+        canvas.drawText("ObsidianVault · Encrypted Login QR", cx, titleY, titlePaint)
+        canvas.drawText("AES-256-GCM Protected · Master Password Required", cx, subtitleY, subtitlePaint)
         canvas.drawBitmap(qrBitmap, padding.toFloat(), headerHeight.toFloat(), null)
         canvas.drawText(
             "Scan in ObsidianVault on a new device to restore your cloud vault",

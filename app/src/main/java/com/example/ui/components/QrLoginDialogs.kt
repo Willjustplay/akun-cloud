@@ -187,12 +187,7 @@ fun LoginQrDisplayDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Filled.QrCode2,
-                            contentDescription = null,
-                            tint = VaultEmerald,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        ObsidianShieldEmblem(size = 30.dp, showGlow = false)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Encrypted Login QR",
