@@ -21,8 +21,8 @@ fn load_window_icon() -> Option<egui::IconData> {
 fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("ObsidianVault")
-        .with_inner_size([1120.0, 760.0])
-        .with_min_inner_size([780.0, 560.0])
+        .with_inner_size([960.0, 760.0])
+        .with_min_inner_size([420.0, 600.0])
         .with_drag_and_drop(true);
 
     if let Some(icon) = load_window_icon() {

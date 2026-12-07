@@ -1,10 +1,11 @@
 use crate::theme::{
-    self, danger_button, secondary_button, status_pill, DANGER_CRIMSON, OBSIDIAN_BG,
-    OBSIDIAN_OUTLINE, OBSIDIAN_SURFACE, OBSIDIAN_SURFACE_ELEVATED, SYNC_CYAN, TEXT_CHALK,
-    TEXT_MUTED, VAULT_EMERALD, WARNING_AMBER,
+    self, with_alpha, DANGER_CRIMSON, OBSIDIAN_BG, OBSIDIAN_OUTLINE, OBSIDIAN_SURFACE,
+    OBSIDIAN_SURFACE_ELEVATED, TEXT_CHALK, TEXT_MUTED, VAULT_EMERALD, VAULT_EMERALD_DARK,
+    WARNING_AMBER,
 };
 use crate::ui;
-use eframe::egui::{self, Color32, Rounding, Stroke, Vec2};
+use crate::ui::icons::{paint_icon_in_rect, MaterialIcon};
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
 use obsidian_core::built_in_github_oauth_client_id;
 use obsidian_core::crypto::{current_epoch_millis, generate_password};
 use obsidian_core::github::{
@@ -182,6 +183,7 @@ pub struct GeneratorState {
     pub symbols: bool,
     pub exclude_ambiguous: bool,
     pub current: String,
+    pub recent_history: Vec<String>,
 }
 
 impl Default for GeneratorState {
@@ -194,6 +196,7 @@ impl Default for GeneratorState {
             symbols: true,
             exclude_ambiguous: true,
             current: String::new(),
+            recent_history: Vec::new(),
         };
         g.regenerate();
         g
@@ -202,6 +205,10 @@ impl Default for GeneratorState {
 
 impl GeneratorState {
     pub fn regenerate(&mut self) {
+        if !self.current.is_empty() && !self.recent_history.contains(&self.current) {
+            self.recent_history.insert(0, self.current.clone());
+            self.recent_history.truncate(8);
+        }
         self.current = generate_password(
             self.length,
             self.uppercase,
@@ -229,6 +236,7 @@ pub struct ObsidianDesktopApp {
 
     // Navigation & filters
     pub current_tab: MainTab,
+    pub fab_expanded: bool,
     pub search_query: String,
     pub selected_filter: VaultFilter,
     pub active_modal: ActiveModal,
@@ -293,6 +301,7 @@ impl ObsidianDesktopApp {
             items: Vec::new(),
             pending_counts: PendingSyncCounts::default(),
             current_tab: MainTab::Vault,
+            fab_expanded: false,
             search_query: String::new(),
             selected_filter: VaultFilter::All,
             active_modal: ActiveModal::None,
@@ -400,6 +409,8 @@ impl ObsidianDesktopApp {
         }
         self.active_modal = ActiveModal::None;
         self.current_tab = MainTab::Vault;
+        self.fab_expanded = false;
+        self.generator.recent_history.clear();
         self.unlock_password.clear();
         self.refresh_snapshot();
         self.show_toast("Vault locked. Master Key wiped from RAM.", false);
@@ -418,6 +429,8 @@ impl ObsidianDesktopApp {
         }
         self.active_modal = ActiveModal::None;
         self.current_tab = MainTab::Vault;
+        self.fab_expanded = false;
+        self.generator.recent_history.clear();
         self.search_query.clear();
         self.selected_filter = VaultFilter::All;
         self.unlock_password.clear();
@@ -1404,26 +1417,43 @@ impl eframe::App for ObsidianDesktopApp {
                     ui::auth::render_auth_screen(self, ctx, ui);
                 });
         } else {
-            // Left Sidebar Navigation
-            egui::SidePanel::left("obsidian_sidebar")
-                .resizable(false)
-                .exact_width(236.0)
-                .frame(
-                    egui::Frame::none()
-                        .fill(OBSIDIAN_SURFACE)
-                        .stroke(Stroke::new(1.0_f32, OBSIDIAN_OUTLINE))
-                        .inner_margin(egui::Margin::same(16.0)),
-                )
-                .show(ctx, |ui| {
-                    self.render_sidebar(ctx, ui);
-                });
+            let screen_w = ctx.screen_rect().width();
+            let use_rail = screen_w >= 680.0;
 
-            // Main Content Area
+            if use_rail {
+                egui::SidePanel::left("obsidian_nav_rail")
+                    .resizable(false)
+                    .exact_width(88.0)
+                    .frame(
+                        egui::Frame::none()
+                            .fill(OBSIDIAN_SURFACE)
+                            .stroke(Stroke::new(1.0_f32, OBSIDIAN_OUTLINE))
+                            .inner_margin(egui::Margin::symmetric(8.0, 14.0)),
+                    )
+                    .show(ctx, |ui| {
+                        self.render_navigation_rail(ui);
+                    });
+            } else {
+                egui::TopBottomPanel::bottom("obsidian_nav_bar")
+                    .resizable(false)
+                    .exact_height(68.0)
+                    .frame(
+                        egui::Frame::none()
+                            .fill(OBSIDIAN_SURFACE)
+                            .stroke(Stroke::new(1.0_f32, OBSIDIAN_OUTLINE))
+                            .inner_margin(egui::Margin::symmetric(8.0, 6.0)),
+                    )
+                    .show(ctx, |ui| {
+                        self.render_navigation_bar(ui);
+                    });
+            }
+
+            // Main Content Area (centered max 720dp column, matching Android screens)
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::none()
                         .fill(OBSIDIAN_BG)
-                        .inner_margin(egui::Margin::same(22.0)),
+                        .inner_margin(egui::Margin::symmetric(16.0, 12.0)),
                 )
                 .show(ctx, |ui| match self.current_tab {
                     MainTab::Vault => ui::dashboard::render_dashboard(self, ctx, ui),
@@ -1436,17 +1466,17 @@ impl eframe::App for ObsidianDesktopApp {
             ui::dialogs::render_active_modal(self, ctx);
         }
 
-        // Global Toast Notification Overlay
+        // Global Toast / Snackbar Notification Overlay
         if let Some((msg, is_error, _)) = self.toast.clone() {
             let accent = if is_error { DANGER_CRIMSON } else { VAULT_EMERALD };
             egui::Area::new(egui::Id::new("obsidian_toast"))
-                .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -18.0))
+                .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -24.0))
                 .interactable(false)
                 .show(ctx, |ui| {
                     egui::Frame::none()
                         .fill(OBSIDIAN_SURFACE_ELEVATED)
                         .stroke(Stroke::new(1.2_f32, accent))
-                        .rounding(Rounding::same(12.0))
+                        .rounding(Rounding::same(14.0))
                         .inner_margin(egui::Margin::symmetric(16.0, 10.0))
                         .show(ui, |ui| {
                             ui.label(egui::RichText::new(msg).color(TEXT_CHALK).size(13.0));
@@ -1457,141 +1487,114 @@ impl eframe::App for ObsidianDesktopApp {
 }
 
 impl ObsidianDesktopApp {
-    fn render_sidebar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if let Some(tex) = &self.logo_texture {
-                ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(40.0)));
-            }
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new("ObsidianVault")
-                        .size(17.0)
-                        .strong()
-                        .color(TEXT_CHALK),
-                );
-                ui.label(
-                    egui::RichText::new("Desktop · Rust Core")
-                        .size(11.0)
-                        .color(TEXT_MUTED),
-                );
-            });
-        });
-
-        ui.add_space(10.0);
-        status_pill(ui, "AES-256-GCM UNLOCKED", VAULT_EMERALD);
-
-        if self.github_config.is_configured() {
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(self.github_config.repo_label())
-                    .monospace()
-                    .size(11.0)
-                    .color(SYNC_CYAN),
-            );
-        }
-
-        ui.add_space(18.0);
-        ui.separator();
-        ui.add_space(12.0);
-
+    fn nav_destinations(&self) -> [(MainTab, &'static str, MaterialIcon, Option<usize>); 4] {
         let pending = self.pending_counts.total_pending();
-        let nav_items: [(MainTab, &str, Option<usize>); 4] = [
-            (MainTab::Vault, "Vault Records", None),
-            (MainTab::Generator, "Password Generator", None),
+        [
+            (MainTab::Vault, "Vault", MaterialIcon::Shield, None),
+            (MainTab::Generator, "Generator", MaterialIcon::Password, None),
             (
                 MainTab::Sync,
-                "GitHub Cloud Sync",
+                "Sync",
+                MaterialIcon::CloudSync,
                 if pending > 0 { Some(pending) } else { None },
             ),
-            (MainTab::Security, "Security & Vault", None),
-        ];
+            (MainTab::Security, "Security", MaterialIcon::Security, None),
+        ]
+    }
 
-        for (tab, label, badge) in nav_items {
-            let selected = self.current_tab == tab;
-            let fill = if selected {
-                Color32::from_rgba_unmultiplied(16, 185, 129, 36)
-            } else {
-                Color32::TRANSPARENT
-            };
-            let stroke = if selected {
-                Stroke::new(1.0_f32, VAULT_EMERALD.linear_multiply(0.65))
-            } else {
-                Stroke::NONE
-            };
-            let resp = egui::Frame::none()
-                .fill(fill)
-                .stroke(stroke)
-                .rounding(Rounding::same(10.0))
-                .inner_margin(egui::Margin::symmetric(12.0, 10.0))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let text_color = if selected { VAULT_EMERALD } else { TEXT_CHALK };
-                        ui.label(
-                            egui::RichText::new(label)
-                                .size(13.5)
-                                .strong()
-                                .color(text_color),
-                        );
-                        if let Some(count) = badge {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                status_pill(ui, &count.to_string(), WARNING_AMBER);
-                            });
-                        }
-                    });
-                })
-                .response
-                .interact(egui::Sense::click());
-
-            if resp.clicked() {
-                self.current_tab = tab;
-            }
+    fn render_navigation_rail(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
             ui.add_space(4.0);
-        }
-
-        // Bottom quick actions
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-            if ui
-                .add_sized(Vec2::new(ui.available_width(), 36.0), danger_button("Lock Vault Now"))
-                .clicked()
-            {
-                self.lock_vault_now();
-            }
-            ui.add_space(6.0);
-            if self.github_config.is_configured() {
-                let sync_label = if pending > 0 {
-                    format!("Push {pending} Pending")
-                } else {
-                    "Pull from GitHub".into()
-                };
-                if ui
-                    .add_enabled(
-                        !self.is_busy,
-                        secondary_button(&sync_label).min_size(Vec2::new(ui.available_width(), 34.0)),
-                    )
-                    .clicked()
-                {
-                    if pending > 0 {
-                        self.action_sync_push(ctx);
-                    } else {
-                        self.action_sync_pull(ctx);
-                    }
+            for (tab, label, icon, badge) in self.nav_destinations() {
+                let selected = self.current_tab == tab;
+                if render_m3_nav_item(ui, label, icon, badge, selected, 72.0) {
+                    self.current_tab = tab;
+                    self.fab_expanded = false;
                 }
-                ui.add_space(8.0);
-            }
-            if self.is_busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(
-                        egui::RichText::new(&self.busy_message)
-                            .size(11.5)
-                            .color(SYNC_CYAN),
-                    );
-                });
-                ui.add_space(6.0);
+                ui.add_space(10.0);
             }
         });
     }
+
+    fn render_navigation_bar(&mut self, ui: &mut egui::Ui) {
+        let item_w = (ui.available_width() / 4.0).max(64.0);
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (tab, label, icon, badge) in self.nav_destinations() {
+                let selected = self.current_tab == tab;
+                if render_m3_nav_item(ui, label, icon, badge, selected, item_w) {
+                    self.current_tab = tab;
+                    self.fab_expanded = false;
+                }
+            }
+        });
+    }
+}
+
+fn render_m3_nav_item(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: MaterialIcon,
+    badge: Option<usize>,
+    selected: bool,
+    width: f32,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 54.0), Sense::click());
+    let hovered = resp.hovered();
+
+    // Material 3 indicator capsule behind icon (56×32dp, primaryContainer 60% alpha)
+    let pill_rect = Rect::from_center_size(
+        Pos2::new(rect.center().x, rect.top() + 18.0),
+        Vec2::new(56.0, 30.0),
+    );
+    if selected {
+        ui.painter()
+            .rect_filled(pill_rect, Rounding::same(999.0), with_alpha(VAULT_EMERALD_DARK, 180));
+    } else if hovered {
+        ui.painter()
+            .rect_filled(pill_rect, Rounding::same(999.0), OBSIDIAN_SURFACE_ELEVATED);
+    }
+
+    let fg = if selected { VAULT_EMERALD } else { TEXT_MUTED };
+    let icon_rect = Rect::from_center_size(pill_rect.center(), Vec2::splat(20.0));
+    paint_icon_in_rect(ui.painter(), icon, icon_rect, fg);
+
+    // Optional Material 3 numeric badge (amber circle top-right of icon)
+    if let Some(count) = badge {
+        let badge_text = count.min(99).to_string();
+        let badge_center = Pos2::new(icon_rect.right() + 4.0, icon_rect.top() + 1.0);
+        ui.painter().circle_filled(badge_center, 8.5, WARNING_AMBER);
+        let galley = ui.painter().layout_no_wrap(
+            badge_text,
+            FontId::monospace(9.5),
+            Color32::from_rgb(0x29, 0x12, 0x02),
+        );
+        ui.painter().galley(
+            Pos2::new(
+                badge_center.x - galley.size().x * 0.5,
+                badge_center.y - galley.size().y * 0.5,
+            ),
+            galley,
+            Color32::from_rgb(0x29, 0x12, 0x02),
+        );
+    }
+
+    // Label below pill
+    let label_galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        FontId::proportional(11.5),
+        if selected { VAULT_EMERALD } else { TEXT_MUTED },
+    );
+    ui.painter().galley(
+        Pos2::new(
+            rect.center().x - label_galley.size().x * 0.5,
+            rect.top() + 37.0,
+        ),
+        label_galley,
+        if selected { VAULT_EMERALD } else { TEXT_MUTED },
+    );
+
+    resp.clicked()
 }
 
 pub fn format_timestamp(epoch_ms: i64) -> String {

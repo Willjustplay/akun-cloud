@@ -2,12 +2,15 @@ use crate::app::{
     format_file_size, format_timestamp, parse_tags_csv, ActiveModal, ObsidianDesktopApp,
 };
 use crate::theme::{
-    danger_button, elevated_card_frame, primary_button, secondary_button, status_pill,
-    DANGER_CRIMSON, SYNC_CYAN, TEXT_CHALK, TEXT_MUTED, VAULT_EMERALD, WARNING_AMBER,
+    action_button_with_icon, danger_button, display_font, elevated_card_frame, ghost_icon_button,
+    material_switch, obsidian_emblem, password_strength_meter, primary_button, secondary_button,
+    status_pill, sync_status_badge, with_alpha, DANGER_CRIMSON, OBSIDIAN_BG, OBSIDIAN_OUTLINE,
+    OBSIDIAN_SURFACE_ELEVATED, ON_PRIMARY, SYNC_CYAN, TEXT_CHALK, TEXT_MUTED, VAULT_EMERALD,
+    WARNING_AMBER,
 };
-use crate::ui::auth::render_strength_meter;
-use crate::ui::dashboard::{category_color, sync_status_style};
-use eframe::egui::{self, Color32, Rounding, Stroke, Vec2};
+use crate::ui::dashboard::{category_color, category_icon};
+use crate::ui::icons::{draw_icon, paint_icon_in_rect, MaterialIcon};
+use eframe::egui::{self, Color32, Rect, Rounding, Sense, Stroke, Vec2};
 use obsidian_core::models::{AccountPayload, DecryptedItemData, NotePayload, SyncStatus};
 use obsidian_core::vault::VaultService;
 
@@ -52,29 +55,51 @@ fn render_detail_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context) {
         .default_width(540.0)
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
+            // Top category tile + sync badge + timestamp matching Android Detail header
             ui.horizontal(|ui| {
-                status_pill(
-                    ui,
-                    item.category.display_label(),
-                    category_color(item.category),
+                let cat_color = category_color(item.category);
+                let (tile_rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                ui.painter().rect_filled(
+                    tile_rect,
+                    Rounding::same(11.0),
+                    with_alpha(cat_color, 36),
                 );
-                let (slabel, scolor) = sync_status_style(item.sync_status);
-                status_pill(ui, slabel, scolor);
-                ui.label(
-                    egui::RichText::new(format!("Updated {}", format_timestamp(item.updated_at)))
+                paint_icon_in_rect(
+                    ui.painter(),
+                    category_icon(item.category),
+                    Rect::from_center_size(tile_rect.center(), Vec2::splat(20.0)),
+                    cat_color,
+                );
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        status_pill(ui, item.category.display_label(), cat_color);
+                        sync_status_badge(ui, item.sync_status);
+                    });
+                    ui.add_space(2.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Updated {}",
+                            format_timestamp(item.updated_at)
+                        ))
                         .size(11.5)
                         .color(TEXT_MUTED),
-                );
+                    );
+                });
             });
 
             if item.sync_status == SyncStatus::Conflict {
                 ui.add_space(10.0);
                 elevated_card_frame(DANGER_CRIMSON).show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new("Sync Conflict Detected")
-                            .strong()
-                            .color(DANGER_CRIMSON),
-                    );
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        draw_icon(ui, MaterialIcon::Warning, 18.0, DANGER_CRIMSON);
+                        ui.label(
+                            egui::RichText::new("Sync Conflict Detected")
+                                .strong()
+                                .color(DANGER_CRIMSON),
+                        );
+                    });
                     ui.label(
                         egui::RichText::new(
                             "This record was modified both locally and remotely on GitHub.",
@@ -82,12 +107,15 @@ fn render_detail_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context) {
                         .size(12.0)
                         .color(TEXT_MUTED),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.add(primary_button("Keep Local Version")).clicked() {
                             trigger_conflict = Some(true);
                         }
-                        if ui.add(secondary_button("Use Remote GitHub Version")).clicked() {
+                        if ui
+                            .add(secondary_button("Use Remote GitHub Version"))
+                            .clicked()
+                        {
                             trigger_conflict = Some(false);
                         }
                     });
@@ -100,41 +128,74 @@ fn render_detail_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context) {
                     render_detail_row(ui, "Username / Email", &a.username, false, &mut trigger_copy);
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new("Password").size(12.0).color(TEXT_MUTED));
-                    ui.horizontal(|ui| {
-                        let shown = if show_secret {
-                            a.password.clone()
-                        } else {
-                            "•".repeat(a.password.chars().count().clamp(8, 24))
-                        };
-                        ui.label(
-                            egui::RichText::new(shown)
-                                .monospace()
-                                .size(14.5)
-                                .color(VAULT_EMERALD),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(secondary_button("Copy")).clicked() {
-                                trigger_copy = Some((
-                                    a.password.clone(),
-                                    "Password copied to clipboard.".into(),
-                                ));
-                            }
-                            if ui
-                                .add(secondary_button(if show_secret { "Hide" } else { "Reveal" }))
-                                .clicked()
-                            {
-                                show_secret = !show_secret;
-                            }
+                    ui.add_space(4.0);
+                    egui::Frame::none()
+                        .fill(OBSIDIAN_BG)
+                        .stroke(Stroke::new(1.0_f32, OBSIDIAN_OUTLINE))
+                        .rounding(Rounding::same(12.0))
+                        .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let shown = if show_secret {
+                                    a.password.clone()
+                                } else {
+                                    "•".repeat(a.password.chars().count().clamp(8, 24))
+                                };
+                                ui.label(
+                                    egui::RichText::new(shown)
+                                        .monospace()
+                                        .size(15.0)
+                                        .strong()
+                                        .color(VAULT_EMERALD),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ghost_icon_button(
+                                            ui,
+                                            MaterialIcon::Copy,
+                                            VAULT_EMERALD,
+                                            "Copy password",
+                                        )
+                                        .clicked()
+                                        {
+                                            trigger_copy = Some((
+                                                a.password.clone(),
+                                                "Password copied to clipboard.".into(),
+                                            ));
+                                        }
+                                        if ghost_icon_button(
+                                            ui,
+                                            MaterialIcon::Visibility,
+                                            if show_secret { SYNC_CYAN } else { TEXT_MUTED },
+                                            if show_secret { "Hide password" } else { "Reveal password" },
+                                        )
+                                        .clicked()
+                                        {
+                                            show_secret = !show_secret;
+                                        }
+                                    },
+                                );
+                            });
                         });
-                    });
                     if !a.url.is_empty() {
                         ui.add_space(8.0);
-                        ui.label(egui::RichText::new("Website URL").size(12.0).color(TEXT_MUTED));
+                        ui.label(
+                            egui::RichText::new("Website URL")
+                                .size(12.0)
+                                .color(TEXT_MUTED),
+                        );
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(&a.url).color(SYNC_CYAN));
-                            if ui.add(secondary_button("Open")).clicked() {
-                                let _ = open::that(&a.url);
-                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.add(secondary_button("Open")).clicked() {
+                                        let _ = open::that(&a.url);
+                                    }
+                                },
+                            );
                         });
                     }
                     if !a.notes.is_empty() {
@@ -144,56 +205,113 @@ fn render_detail_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context) {
                     }
                 }
                 DecryptedItemData::Note(n) => {
-                    ui.label(egui::RichText::new("Secure Note Content").size(12.0).color(TEXT_MUTED));
+                    ui.label(
+                        egui::RichText::new("Secure Note Content")
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                    );
                     ui.add_space(4.0);
-                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(&n.content)
-                                .monospace()
-                                .color(TEXT_CHALK),
-                        );
-                    });
+                    egui::Frame::none()
+                        .fill(OBSIDIAN_BG)
+                        .stroke(Stroke::new(1.0_f32, OBSIDIAN_OUTLINE))
+                        .rounding(Rounding::same(12.0))
+                        .inner_margin(egui::Margin::same(12.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(&n.content)
+                                        .monospace()
+                                        .color(TEXT_CHALK),
+                                );
+                            });
+                        });
                     ui.add_space(8.0);
-                    if ui.add(secondary_button("Copy Note")).clicked() {
+                    let w = ui.available_width();
+                    if action_button_with_icon(
+                        ui,
+                        "Copy Note",
+                        MaterialIcon::Copy,
+                        w,
+                        42.0,
+                        OBSIDIAN_SURFACE_ELEVATED,
+                        OBSIDIAN_OUTLINE,
+                        TEXT_CHALK,
+                        true,
+                    )
+                    .clicked()
+                    {
                         trigger_copy = Some((n.content.clone(), "Note copied to clipboard.".into()));
                     }
                 }
                 DecryptedItemData::File(f) => {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "File: {} ({}) · {}",
-                            f.file_name,
-                            f.mime_type,
-                            format_file_size(f.file_size_bytes)
-                        ))
-                        .monospace()
-                        .color(SYNC_CYAN),
-                    );
+                    egui::Frame::none()
+                        .fill(OBSIDIAN_BG)
+                        .stroke(Stroke::new(1.0_f32, OBSIDIAN_OUTLINE))
+                        .rounding(Rounding::same(12.0))
+                        .inner_margin(egui::Margin::same(12.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                draw_icon(ui, MaterialIcon::FolderZip, 20.0, SYNC_CYAN);
+                                ui.add_space(6.0);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&f.file_name)
+                                            .monospace()
+                                            .strong()
+                                            .color(TEXT_CHALK),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} · {}",
+                                            f.mime_type,
+                                            format_file_size(f.file_size_bytes)
+                                        ))
+                                        .size(12.0)
+                                        .color(TEXT_MUTED),
+                                    );
+                                });
+                            });
+                        });
                     if !f.notes.is_empty() {
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         ui.label(egui::RichText::new(&f.notes).color(TEXT_MUTED));
                     }
                     ui.add_space(10.0);
-                    if ui
-                        .add(primary_button("Decrypt & Export File…"))
-                        .clicked()
+                    let w = ui.available_width();
+                    if action_button_with_icon(
+                        ui,
+                        "Decrypt & Export File…",
+                        MaterialIcon::CloudDownload,
+                        w,
+                        46.0,
+                        VAULT_EMERALD,
+                        Color32::TRANSPARENT,
+                        ON_PRIMARY,
+                        true,
+                    )
+                    .clicked()
                     {
                         if let Some(dest) = rfd::FileDialog::new()
                             .set_title("Export Decrypted File")
                             .set_file_name(&f.file_name)
                             .save_file()
                         {
-                            match VaultService::decode_file_bytes(f)
-                                .and_then(|bytes| {
-                                    std::fs::write(&dest, bytes).map_err(|e| {
-                                        obsidian_core::VaultError::Storage(format!("Write failed: {e}"))
-                                    })
-                                }) {
-                                Ok(()) => trigger_copy = Some((
-                                    String::new(),
-                                    format!("Exported decrypted file to {}", dest.display()),
-                                )),
-                                Err(e) => trigger_copy = Some((String::new(), format!("ERR:{e}"))),
+                            match VaultService::decode_file_bytes(f).and_then(|bytes| {
+                                std::fs::write(&dest, bytes).map_err(|e| {
+                                    obsidian_core::VaultError::Storage(format!("Write failed: {e}"))
+                                })
+                            }) {
+                                Ok(()) => {
+                                    trigger_copy = Some((
+                                        String::new(),
+                                        format!("Exported decrypted file to {}", dest.display()),
+                                    ))
+                                }
+                                Err(e) => {
+                                    trigger_copy = Some((String::new(), format!("ERR:{e}")))
+                                }
                             }
                         }
                     }
@@ -292,13 +410,52 @@ fn render_detail_row(
         return;
     }
     ui.label(egui::RichText::new(label).size(12.0).color(TEXT_MUTED));
+    ui.add_space(2.0);
+    egui::Frame::none()
+        .fill(OBSIDIAN_BG)
+        .stroke(Stroke::new(1.0_f32, OBSIDIAN_OUTLINE))
+        .rounding(Rounding::same(12.0))
+        .inner_margin(egui::Margin::symmetric(12.0, 6.0))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let rt = egui::RichText::new(value).color(TEXT_CHALK);
+                ui.label(if mono { rt.monospace() } else { rt });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ghost_icon_button(ui, MaterialIcon::Copy, TEXT_MUTED, "Copy value").clicked()
+                    {
+                        *copy_out = Some((value.to_string(), format!("{label} copied.")));
+                    }
+                });
+            });
+        });
+}
+
+fn render_favorite_switch_row(ui: &mut egui::Ui, is_favorite: &mut bool) {
+    ui.add_space(6.0);
     ui.horizontal(|ui| {
-        let rt = egui::RichText::new(value).color(TEXT_CHALK);
-        ui.label(if mono { rt.monospace() } else { rt });
+        draw_icon(
+            ui,
+            if *is_favorite {
+                MaterialIcon::StarFilled
+            } else {
+                MaterialIcon::StarOutline
+            },
+            18.0,
+            if *is_favorite {
+                WARNING_AMBER
+            } else {
+                TEXT_MUTED
+            },
+        );
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new("Mark as Favorite")
+                .size(13.5)
+                .color(TEXT_CHALK),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add(secondary_button("Copy")).clicked() {
-                *copy_out = Some((value.to_string(), format!("{label} copied.")));
-            }
+            material_switch(ui, is_favorite);
         });
     });
 }
@@ -321,59 +478,88 @@ fn render_account_editor_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context
             .default_width(500.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label("Title *");
+                ui.label(egui::RichText::new("Title *").size(12.0).color(TEXT_MUTED));
                 ui.add_sized(
-                    Vec2::new(ui.available_width(), 32.0),
+                    Vec2::new(ui.available_width(), 38.0),
                     egui::TextEdit::singleline(&mut state.title).hint_text("e.g. GitHub, Gmail…"),
                 );
                 ui.add_space(6.0);
-                ui.label("Username / Email");
+                ui.label(
+                    egui::RichText::new("Username / Email")
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
                 ui.add_sized(
-                    Vec2::new(ui.available_width(), 32.0),
+                    Vec2::new(ui.available_width(), 38.0),
                     egui::TextEdit::singleline(&mut state.username).hint_text("user@example.com"),
                 );
                 ui.add_space(6.0);
-                ui.label("Password");
+                ui.label(egui::RichText::new("Password").size(12.0).color(TEXT_MUTED));
                 ui.horizontal(|ui| {
+                    let input_w = (ui.available_width() - 80.0).max(160.0);
                     ui.add_sized(
-                        Vec2::new(ui.available_width() - 156.0, 32.0),
+                        Vec2::new(input_w, 38.0),
                         egui::TextEdit::singleline(&mut state.password)
+                            .font(egui::TextStyle::Monospace)
                             .password(!state.show_password)
                             .hint_text("Secret password"),
                     );
-                    if ui
-                        .add(secondary_button(if state.show_password { "Hide" } else { "Show" }))
-                        .clicked()
+                    if ghost_icon_button(
+                        ui,
+                        MaterialIcon::Visibility,
+                        if state.show_password {
+                            VAULT_EMERALD
+                        } else {
+                            TEXT_MUTED
+                        },
+                        if state.show_password { "Hide" } else { "Show" },
+                    )
+                    .clicked()
                     {
                         state.show_password = !state.show_password;
                     }
-                    if ui.add(secondary_button("Generate")).clicked() {
+                    if ghost_icon_button(
+                        ui,
+                        MaterialIcon::Refresh,
+                        SYNC_CYAN,
+                        "Generate strong 20-char password",
+                    )
+                    .clicked()
+                    {
                         gen_clicked = true;
                     }
                 });
-                render_strength_meter(ui, &state.password);
+                password_strength_meter(ui, &state.password);
                 ui.add_space(6.0);
-                ui.label("Website URL");
+                ui.label(
+                    egui::RichText::new("Website URL")
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
                 ui.add_sized(
-                    Vec2::new(ui.available_width(), 32.0),
+                    Vec2::new(ui.available_width(), 38.0),
                     egui::TextEdit::singleline(&mut state.url).hint_text("https://…"),
                 );
                 ui.add_space(6.0);
-                ui.label("Tags (comma separated)");
+                ui.label(
+                    egui::RichText::new("Tags (comma separated)")
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
                 ui.add_sized(
-                    Vec2::new(ui.available_width(), 32.0),
+                    Vec2::new(ui.available_width(), 38.0),
                     egui::TextEdit::singleline(&mut state.tags_raw)
                         .hint_text("work, email, finance"),
                 );
                 ui.add_space(6.0);
-                ui.label("Notes");
+                ui.label(egui::RichText::new("Notes").size(12.0).color(TEXT_MUTED));
                 ui.add_sized(
                     Vec2::new(ui.available_width(), 72.0),
                     egui::TextEdit::multiline(&mut state.notes),
                 );
-                ui.checkbox(&mut state.is_favorite, "Mark as Favorite");
+                render_favorite_switch_row(ui, &mut state.is_favorite);
 
-                ui.add_space(12.0);
+                ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     if ui.add(primary_button("Save Account")).clicked() {
                         save_clicked = true;
@@ -407,7 +593,10 @@ fn render_account_editor_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context
                 .service
                 .lock()
                 .map_err(|_| "Lock error".to_string())
-                .and_then(|s| s.save_account(existing.as_deref(), payload).map_err(|e| e.to_string()));
+                .and_then(|s| {
+                    s.save_account(existing.as_deref(), payload)
+                        .map_err(|e| e.to_string())
+                });
             match res {
                 Ok(_) => {
                     app.active_modal = ActiveModal::None;
@@ -439,26 +628,30 @@ fn render_note_editor_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context) {
             .default_width(520.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label("Title *");
+                ui.label(egui::RichText::new("Title *").size(12.0).color(TEXT_MUTED));
                 ui.add_sized(
-                    Vec2::new(ui.available_width(), 32.0),
+                    Vec2::new(ui.available_width(), 38.0),
                     egui::TextEdit::singleline(&mut state.title),
                 );
                 ui.add_space(6.0);
-                ui.label("Content");
+                ui.label(egui::RichText::new("Content").size(12.0).color(TEXT_MUTED));
                 ui.add_sized(
                     Vec2::new(ui.available_width(), 170.0),
                     egui::TextEdit::multiline(&mut state.content).code_editor(),
                 );
                 ui.add_space(6.0);
-                ui.label("Tags (comma separated)");
+                ui.label(
+                    egui::RichText::new("Tags (comma separated)")
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
                 ui.add_sized(
-                    Vec2::new(ui.available_width(), 32.0),
+                    Vec2::new(ui.available_width(), 38.0),
                     egui::TextEdit::singleline(&mut state.tags_raw),
                 );
-                ui.checkbox(&mut state.is_favorite, "Mark as Favorite");
+                render_favorite_switch_row(ui, &mut state.is_favorite);
 
-                ui.add_space(12.0);
+                ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     if ui.add(primary_button("Save Note")).clicked() {
                         save_clicked = true;
@@ -483,7 +676,10 @@ fn render_note_editor_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context) {
                 .service
                 .lock()
                 .map_err(|_| "Lock error".to_string())
-                .and_then(|s| s.save_note(existing.as_deref(), payload).map_err(|e| e.to_string()));
+                .and_then(|s| {
+                    s.save_note(existing.as_deref(), payload)
+                        .map_err(|e| e.to_string())
+                });
             match res {
                 Ok(_) => {
                     app.active_modal = ActiveModal::None;
@@ -545,27 +741,31 @@ fn render_file_editor_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context) {
                         );
                     }
                 });
-                ui.add_space(6.0);
-                ui.label("Title");
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Title").size(12.0).color(TEXT_MUTED));
                 ui.add_sized(
-                    Vec2::new(ui.available_width(), 32.0),
+                    Vec2::new(ui.available_width(), 38.0),
                     egui::TextEdit::singleline(&mut state.title),
                 );
                 ui.add_space(6.0);
-                ui.label("Tags (comma separated)");
+                ui.label(
+                    egui::RichText::new("Tags (comma separated)")
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
                 ui.add_sized(
-                    Vec2::new(ui.available_width(), 32.0),
+                    Vec2::new(ui.available_width(), 38.0),
                     egui::TextEdit::singleline(&mut state.tags_raw),
                 );
                 ui.add_space(6.0);
-                ui.label("Notes");
+                ui.label(egui::RichText::new("Notes").size(12.0).color(TEXT_MUTED));
                 ui.add_sized(
                     Vec2::new(ui.available_width(), 72.0),
                     egui::TextEdit::multiline(&mut state.notes),
                 );
-                ui.checkbox(&mut state.is_favorite, "Mark as Favorite");
+                render_favorite_switch_row(ui, &mut state.is_favorite);
 
-                ui.add_space(12.0);
+                ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     if ui.add(primary_button("Encrypt & Save File")).clicked() {
                         save_clicked = true;
@@ -644,17 +844,14 @@ fn render_login_qr_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context) {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.horizontal(|ui| {
-                        if let Some(tex) = &logo {
-                            ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(30.0)));
-                        }
-                        ui.label(
-                            egui::RichText::new("ObsidianVault Login QR")
-                                .size(17.0)
-                                .strong()
-                                .color(TEXT_CHALK),
-                        );
-                    });
+                    obsidian_emblem(ui, logo.as_ref(), 44.0, true);
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new("ObsidianVault Login QR")
+                            .font(display_font(19.0))
+                            .strong()
+                            .color(TEXT_CHALK),
+                    );
                     ui.add_space(4.0);
                     status_pill(ui, "AES-256-GCM · MASTER PASSWORD REQUIRED", VAULT_EMERALD);
                     ui.add_space(6.0);
@@ -670,11 +867,13 @@ fn render_login_qr_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context) {
                     egui::Frame::none()
                         .fill(Color32::WHITE)
                         .stroke(Stroke::new(2.0_f32, VAULT_EMERALD))
-                        .rounding(Rounding::same(14.0))
+                        .rounding(Rounding::same(16.0))
                         .inner_margin(egui::Margin::same(12.0))
                         .show(ui, |ui| {
                             if let Some(tex) = &state.qr_texture {
-                                ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(250.0)));
+                                ui.add(
+                                    egui::Image::new(tex).fit_to_exact_size(Vec2::splat(248.0)),
+                                );
                             }
                         });
 
@@ -692,19 +891,38 @@ fn render_login_qr_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context) {
                         ui.label(
                             egui::RichText::new(msg)
                                 .size(12.0)
-                                .color(if *is_err { DANGER_CRIMSON } else { VAULT_EMERALD }),
+                                .color(if *is_err {
+                                    DANGER_CRIMSON
+                                } else {
+                                    VAULT_EMERALD
+                                }),
                         );
                     }
 
                     ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if ui.add(primary_button("Save Recovery Card PNG…")).clicked() {
-                            save_png_payload = Some(state.payload.clone());
-                        }
-                        if ui.add(secondary_button("Close")).clicked() {
-                            close_clicked = true;
-                        }
-                    });
+                    let w = ui.available_width();
+                    if action_button_with_icon(
+                        ui,
+                        "Save Recovery Card PNG…",
+                        MaterialIcon::QrCode,
+                        w,
+                        46.0,
+                        VAULT_EMERALD,
+                        Color32::TRANSPARENT,
+                        ON_PRIMARY,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        save_png_payload = Some(state.payload.clone());
+                    }
+                    ui.add_space(6.0);
+                    if ui
+                        .add_sized(Vec2::new(w, 40.0), secondary_button("Close"))
+                        .clicked()
+                    {
+                        close_clicked = true;
+                    }
                 });
             });
     }
@@ -729,7 +947,7 @@ fn render_change_password_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Contex
         error,
     } = &mut app.active_modal
     {
-        egui::Window::new("Change Master Password")
+        egui::Window::new("Rotate Master Password")
             .open(&mut open)
             .collapsible(false)
             .default_width(440.0)
@@ -737,28 +955,40 @@ fn render_change_password_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Contex
             .show(ctx, |ui| {
                 ui.label(
                     egui::RichText::new(
-                        "All local vault items will be re-encrypted with a fresh salt and marked Pending Push.",
+                        "All local records will be re-encrypted with a fresh AES-256-GCM key and marked Pending Push for GitHub.",
                     )
                     .size(12.5)
                     .color(TEXT_MUTED),
                 );
                 ui.add_space(10.0);
-                ui.label("Current Master Password");
+                ui.label(
+                    egui::RichText::new("Current Master Password")
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
                 ui.add_sized(
-                    Vec2::new(ui.available_width(), 32.0),
+                    Vec2::new(ui.available_width(), 38.0),
                     egui::TextEdit::singleline(current).password(true),
                 );
                 ui.add_space(6.0);
-                ui.label("New Master Password (min 8 chars)");
+                ui.label(
+                    egui::RichText::new("New Master Password (min 8 chars)")
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
                 ui.add_sized(
-                    Vec2::new(ui.available_width(), 32.0),
+                    Vec2::new(ui.available_width(), 38.0),
                     egui::TextEdit::singleline(next).password(true),
                 );
-                render_strength_meter(ui, next);
+                password_strength_meter(ui, next);
                 ui.add_space(6.0);
-                ui.label("Confirm New Master Password");
+                ui.label(
+                    egui::RichText::new("Confirm New Master Password")
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
                 ui.add_sized(
-                    Vec2::new(ui.available_width(), 32.0),
+                    Vec2::new(ui.available_width(), 38.0),
                     egui::TextEdit::singleline(confirm).password(true),
                 );
 
@@ -767,10 +997,10 @@ fn render_change_password_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Contex
                     ui.label(egui::RichText::new(err.as_str()).color(DANGER_CRIMSON));
                 }
 
-                ui.add_space(12.0);
+                ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(!app.is_busy, primary_button("Update & Re-Encrypt"))
+                        .add_enabled(!app.is_busy, primary_button("Re-Encrypt Vault"))
                         .clicked()
                     {
                         submit = Some((current.clone(), next.clone(), confirm.clone()));
@@ -804,6 +1034,17 @@ fn render_logout_confirm_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context
         .default_width(440.0)
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                draw_icon(ui, MaterialIcon::Logout, 22.0, DANGER_CRIMSON);
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("Disconnect & Wipe Local Vault")
+                        .font(display_font(17.0))
+                        .strong()
+                        .color(TEXT_CHALK),
+                );
+            });
+            ui.add_space(8.0);
             if app.github_config.is_configured() {
                 status_pill(ui, &app.github_config.repo_label(), SYNC_CYAN);
                 ui.add_space(8.0);
@@ -826,16 +1067,20 @@ fn render_logout_confirm_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context
 
             let pending = app.pending_counts.total_pending();
             if pending > 0 {
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 elevated_card_frame(WARNING_AMBER).show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "Warning: You have {pending} unsynced local change(s). Push to GitHub first or they will be lost!"
-                        ))
-                        .size(12.5)
-                        .strong()
-                        .color(WARNING_AMBER),
-                    );
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        draw_icon(ui, MaterialIcon::Warning, 18.0, WARNING_AMBER);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Warning: You have {pending} unsynced local change(s). Push to GitHub first or they will be lost!"
+                            ))
+                            .size(12.5)
+                            .strong()
+                            .color(WARNING_AMBER),
+                        );
+                    });
                 });
             }
 

@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "obsidian-core"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "ab_glyph",
  "aes-gcm",
@@ -2683,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "obsidian-desktop"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "arboard",
  "chrono",
@@ -2697,7 +2697,7 @@ dependencies = [
 
 [[package]]
 name = "obsidian-uniffi"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "obsidian-core",
  "serde_json",
