@@ -33,7 +33,12 @@ object AppPermissionsHelper {
 
     fun missingStartupPermissions(context: Context): List<String> =
         requiredStartupPermissions().filter { permission ->
-            ContextCompat.checkSelfPermission(context, permission) != PackageManager.PERMISSION_GRANTED
+            val granted = if (permission == Manifest.permission.READ_MEDIA_IMAGES) {
+                hasMediaReadPermission(context)
+            } else {
+                ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+            }
+            !granted
         }
 
     fun hasAllStartupPermissions(context: Context): Boolean =
@@ -44,6 +49,17 @@ object AppPermissionsHelper {
             PackageManager.PERMISSION_GRANTED
 
     fun hasMediaReadPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val fullGranted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_IMAGES
+            ) == PackageManager.PERMISSION_GRANTED
+            val partialGranted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            ) == PackageManager.PERMISSION_GRANTED
+            return fullGranted || partialGranted
+        }
         val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_IMAGES
         } else {

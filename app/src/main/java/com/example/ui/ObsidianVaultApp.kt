@@ -64,12 +64,12 @@ import com.example.viewmodel.SyncViewModel
 import com.example.viewmodel.VaultViewModel
 import kotlinx.coroutines.flow.merge
 
-private sealed interface ActiveModal {
-    data object None : ActiveModal
-    data class ViewDetail(val itemId: String) : ActiveModal
-    data class EditAccount(val existing: DecryptedVaultItem.AccountItem?, val prefillPassword: String? = null) : ActiveModal
-    data class EditNote(val existing: DecryptedVaultItem.NoteItem?) : ActiveModal
-    data class EditFile(val existing: DecryptedVaultItem.FileItem?) : ActiveModal
+private enum class ModalKind {
+    NONE,
+    VIEW_DETAIL,
+    EDIT_ACCOUNT,
+    EDIT_NOTE,
+    EDIT_FILE
 }
 
 @Composable
@@ -93,7 +93,16 @@ fun ObsidianVaultApp(
 
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(MainTab.VAULT) }
-    var activeModal by remember { mutableStateOf<ActiveModal>(ActiveModal.None) }
+    var modalKind by rememberSaveable { mutableStateOf(ModalKind.NONE) }
+    var modalItemId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Keep prefill secret strictly in RAM (never in SavedInstanceState)
+    var modalPrefillPassword by remember { mutableStateOf<String?>(null) }
+
+    fun closeModal() {
+        modalKind = ModalKind.NONE
+        modalItemId = null
+        modalPrefillPassword = null
+    }
 
     LaunchedEffect(Unit) {
         merge(vaultViewModel.snackbarEvents, syncViewModel.snackbarEvents).collect { message ->
@@ -104,7 +113,7 @@ fun ObsidianVaultApp(
     // Clear active modal & QR dialog if vault locks
     LaunchedEffect(vaultState.isUnlocked) {
         if (!vaultState.isUnlocked) {
-            activeModal = ActiveModal.None
+            closeModal()
             currentTab = MainTab.VAULT
             syncViewModel.clearLoginQrPayload()
         }
@@ -248,12 +257,28 @@ fun ObsidianVaultApp(
                             uiState = vaultState,
                             onSearchChange = vaultViewModel::updateSearchQuery,
                             onSelectFilter = vaultViewModel::selectFilter,
-                            onOpenItem = { item -> activeModal = ActiveModal.ViewDetail(item.id) },
+                            onOpenItem = { item ->
+                                modalItemId = item.id
+                                modalPrefillPassword = null
+                                modalKind = ModalKind.VIEW_DETAIL
+                            },
                             onToggleFavorite = vaultViewModel::toggleFavorite,
                             onQuickCopySecret = vaultViewModel::notifyMessage,
-                            onAddAccount = { activeModal = ActiveModal.EditAccount(null) },
-                            onAddNote = { activeModal = ActiveModal.EditNote(null) },
-                            onAddFile = { activeModal = ActiveModal.EditFile(null) },
+                            onAddAccount = {
+                                modalItemId = null
+                                modalPrefillPassword = null
+                                modalKind = ModalKind.EDIT_ACCOUNT
+                            },
+                            onAddNote = {
+                                modalItemId = null
+                                modalPrefillPassword = null
+                                modalKind = ModalKind.EDIT_NOTE
+                            },
+                            onAddFile = {
+                                modalItemId = null
+                                modalPrefillPassword = null
+                                modalKind = ModalKind.EDIT_FILE
+                            },
                             onOpenSyncTab = { currentTab = MainTab.SYNC },
                             onLockVault = vaultViewModel::lockVaultNow
                         )
@@ -269,7 +294,9 @@ fun ObsidianVaultApp(
                             onRegenerate = generatorViewModel::regenerate,
                             onSaveAsAccount = { pwd ->
                                 currentTab = MainTab.VAULT
-                                activeModal = ActiveModal.EditAccount(existing = null, prefillPassword = pwd)
+                                modalItemId = null
+                                modalPrefillPassword = pwd
+                                modalKind = ModalKind.EDIT_ACCOUNT
                             },
                             onCopiedNotice = vaultViewModel::notifyMessage
                         )
@@ -337,13 +364,13 @@ fun ObsidianVaultApp(
     }
 
     // Active Detail & Editor Modals
-    when (val modal = activeModal) {
-        ActiveModal.None -> Unit
+    when (modalKind) {
+        ModalKind.NONE -> Unit
 
-        is ActiveModal.ViewDetail -> {
-            val liveItem = vaultState.allItems.firstOrNull { it.id == modal.itemId }
+        ModalKind.VIEW_DETAIL -> {
+            val liveItem = modalItemId?.let { id -> vaultState.allItems.firstOrNull { it.id == id } }
             if (liveItem == null) {
-                activeModal = ActiveModal.None
+                closeModal()
             } else {
                 val preview = remember(liveItem) {
                     (liveItem as? DecryptedVaultItem.FileItem)?.let {
@@ -353,21 +380,27 @@ fun ObsidianVaultApp(
                 ItemDetailDialog(
                     item = liveItem,
                     fileTextPreview = preview,
-                    onDismiss = { activeModal = ActiveModal.None },
+                    onBeforeLaunchExternalPicker = vaultViewModel::suppressNextBackgroundAutoLock,
+                    onDismiss = { closeModal() },
                     onEdit = {
-                        activeModal = when (liveItem) {
-                            is DecryptedVaultItem.AccountItem -> ActiveModal.EditAccount(liveItem)
-                            is DecryptedVaultItem.NoteItem -> ActiveModal.EditNote(liveItem)
-                            is DecryptedVaultItem.FileItem -> ActiveModal.EditFile(liveItem)
+                        modalItemId = liveItem.id
+                        modalPrefillPassword = null
+                        modalKind = when (liveItem) {
+                            is DecryptedVaultItem.AccountItem -> ModalKind.EDIT_ACCOUNT
+                            is DecryptedVaultItem.NoteItem -> ModalKind.EDIT_NOTE
+                            is DecryptedVaultItem.FileItem -> ModalKind.EDIT_FILE
                         }
                     },
                     onDelete = {
                         vaultViewModel.deleteItem(liveItem.id)
-                        activeModal = ActiveModal.None
+                        closeModal()
                     },
                     onToggleFavorite = { vaultViewModel.toggleFavorite(liveItem) },
                     onExportFile = { fileItem, uri ->
                         vaultViewModel.exportDecryptedFile(context, fileItem, uri)
+                    },
+                    onExportFileFallbackDownloads = { fileItem ->
+                        vaultViewModel.exportDecryptedFileToDownloads(context, fileItem)
                     },
                     onResolveConflict = { keepLocal ->
                         vaultViewModel.resolveConflict(liveItem.id, keepLocal)
@@ -377,11 +410,14 @@ fun ObsidianVaultApp(
             }
         }
 
-        is ActiveModal.EditAccount -> {
+        ModalKind.EDIT_ACCOUNT -> {
+            val existing = modalItemId?.let { id ->
+                vaultState.allItems.firstOrNull { it.id == id } as? DecryptedVaultItem.AccountItem
+            }
             AccountEditorDialog(
-                existing = modal.existing,
-                prefillPassword = modal.prefillPassword,
-                onDismiss = { activeModal = ActiveModal.None },
+                existing = existing,
+                prefillPassword = modalPrefillPassword,
+                onDismiss = { closeModal() },
                 onSave = { id, title, username, password, url, notes, tags, fav ->
                     vaultViewModel.saveAccount(
                         existingId = id,
@@ -392,16 +428,19 @@ fun ObsidianVaultApp(
                         notes = notes,
                         tagsRaw = tags,
                         isFavorite = fav,
-                        onDone = { activeModal = ActiveModal.None }
+                        onDone = { closeModal() }
                     )
                 }
             )
         }
 
-        is ActiveModal.EditNote -> {
+        ModalKind.EDIT_NOTE -> {
+            val existing = modalItemId?.let { id ->
+                vaultState.allItems.firstOrNull { it.id == id } as? DecryptedVaultItem.NoteItem
+            }
             NoteEditorDialog(
-                existing = modal.existing,
-                onDismiss = { activeModal = ActiveModal.None },
+                existing = existing,
+                onDismiss = { closeModal() },
                 onSave = { id, title, content, tags, fav ->
                     vaultViewModel.saveNote(
                         existingId = id,
@@ -409,17 +448,21 @@ fun ObsidianVaultApp(
                         content = content,
                         tagsRaw = tags,
                         isFavorite = fav,
-                        onDone = { activeModal = ActiveModal.None }
+                        onDone = { closeModal() }
                     )
                 }
             )
         }
 
-        is ActiveModal.EditFile -> {
+        ModalKind.EDIT_FILE -> {
+            val existing = modalItemId?.let { id ->
+                vaultState.allItems.firstOrNull { it.id == id } as? DecryptedVaultItem.FileItem
+            }
             FileEditorDialog(
-                existing = modal.existing,
-                onDismiss = { activeModal = ActiveModal.None },
-                onImportNewFile = { uri, id, title, notes, tags, fav ->
+                existing = existing,
+                onBeforeLaunchExternalPicker = vaultViewModel::suppressNextBackgroundAutoLock,
+                onDismiss = { closeModal() },
+                onImportNewFile = { uri, id, title, notes, tags, fav, onError ->
                     vaultViewModel.importAndEncryptFile(
                         context = context,
                         uri = uri,
@@ -428,17 +471,19 @@ fun ObsidianVaultApp(
                         notes = notes,
                         tagsRaw = tags,
                         isFavorite = fav,
-                        onDone = { activeModal = ActiveModal.None }
+                        onDone = { closeModal() },
+                        onError = onError
                     )
                 },
-                onUpdateExistingMetadata = { item, title, notes, tags, fav ->
+                onUpdateExistingMetadata = { item, title, notes, tags, fav, onError ->
                     vaultViewModel.updateExistingFileMetadata(
                         item = item,
                         title = title,
                         notes = notes,
                         tagsRaw = tags,
                         isFavorite = fav,
-                        onDone = { activeModal = ActiveModal.None }
+                        onDone = { closeModal() },
+                        onError = onError
                     )
                 }
             )

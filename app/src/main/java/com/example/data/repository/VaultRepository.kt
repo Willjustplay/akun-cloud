@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.util.Base64
+import com.example.data.local.EncryptedBlobStore
 import com.example.data.local.VaultDao
 import com.example.data.local.VaultEntity
 import com.example.data.model.AccountPayload
@@ -21,17 +22,20 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKey
 
 class VaultRepository(
     val vaultDao: VaultDao,
     val preferences: VaultPreferences,
-    private val keystoreManager: KeystoreVaultManager
+    private val keystoreManager: KeystoreVaultManager,
+    private val blobStore: EncryptedBlobStore? = null
 ) {
     private val moshi = GitHubClientFactory.moshi
     private val envelopeAdapter = moshi.adapter(EncryptedEnvelope::class.java)
@@ -43,46 +47,125 @@ class VaultRepository(
     private val _activeMasterKey = MutableStateFlow<SecretKey?>(null)
     val activeMasterKey: StateFlow<SecretKey?> = _activeMasterKey.asStateFlow()
 
+    private data class DecryptedCacheEntry(
+        val keyIdentity: Int,
+        val updatedAt: Long,
+        val storedPayloadRef: String,
+        val syncStatus: String,
+        val remoteSha: String?,
+        val item: DecryptedVaultItem
+    )
+
+    private val decryptedCache = ConcurrentHashMap<String, DecryptedCacheEntry>()
+
     val isUnlockedFlow: Flow<Boolean> = _activeMasterKey.map { it != null }
 
-    val pendingSyncCountsFlow: Flow<PendingSyncCounts> = vaultDao.observeAll().map { entities ->
-        var toPush = 0
-        var toDelete = 0
-        var conflicts = 0
-        for (e in entities) {
-            when (SyncStatus.fromName(e.syncStatus)) {
-                SyncStatus.PENDING_PUSH -> toPush++
-                SyncStatus.PENDING_DELETE -> toDelete++
-                SyncStatus.CONFLICT -> conflicts++
-                SyncStatus.SYNCED -> Unit
+    val pendingSyncCountsFlow: Flow<PendingSyncCounts> = vaultDao.observeSyncStatuses()
+        .map { statuses ->
+            var toPush = 0
+            var toDelete = 0
+            var conflicts = 0
+            for (statusName in statuses) {
+                when (SyncStatus.fromName(statusName)) {
+                    SyncStatus.PENDING_PUSH -> toPush++
+                    SyncStatus.PENDING_DELETE -> toDelete++
+                    SyncStatus.CONFLICT -> conflicts++
+                    SyncStatus.SYNCED -> Unit
+                }
             }
+            PendingSyncCounts(toPush = toPush, toDelete = toDelete, conflicts = conflicts)
         }
-        PendingSyncCounts(toPush = toPush, toDelete = toDelete, conflicts = conflicts)
-    }
+        .catch { emit(PendingSyncCounts()) }
 
     val decryptedItemsFlow: Flow<List<DecryptedVaultItem>> = combine(
-        vaultDao.observeAll(),
+        vaultDao.observeAll().catch { emit(emptyList()) },
         _activeMasterKey
     ) { entities, key ->
-        if (key == null) return@combine emptyList()
-        entities
+        if (key == null) {
+            decryptedCache.clear()
+            return@combine emptyList()
+        }
+        val keyId = System.identityHashCode(key)
+        val activeIds = HashSet<String>(entities.size)
+        val decrypted = entities
             .filter { SyncStatus.fromName(it.syncStatus) != SyncStatus.PENDING_DELETE }
-            .mapNotNull { entity -> decryptEntitySafely(entity, key) }
+            .mapNotNull { entity ->
+                activeIds.add(entity.id)
+                val cached = decryptedCache[entity.id]
+                if (cached != null &&
+                    cached.keyIdentity == keyId &&
+                    cached.updatedAt == entity.updatedAt &&
+                    cached.storedPayloadRef == entity.encryptedPayload &&
+                    cached.syncStatus == entity.syncStatus &&
+                    cached.remoteSha == entity.remoteSha
+                ) {
+                    cached.item
+                } else {
+                    decryptEntitySafely(entity, key)?.also { item ->
+                        decryptedCache[entity.id] = DecryptedCacheEntry(
+                            keyIdentity = keyId,
+                            updatedAt = entity.updatedAt,
+                            storedPayloadRef = entity.encryptedPayload,
+                            syncStatus = entity.syncStatus,
+                            remoteSha = entity.remoteSha,
+                            item = item
+                        )
+                    }
+                }
+            }
+        decryptedCache.keys.retainAll(activeIds)
+        decrypted
     }.flowOn(Dispatchers.Default)
 
     fun currentKeyOrNull(): SecretKey? = _activeMasterKey.value
 
     fun setSessionKey(key: SecretKey) {
+        decryptedCache.clear()
         _activeMasterKey.value = key
     }
 
     fun lockVault() {
+        decryptedCache.clear()
         _activeMasterKey.value = null
     }
 
+    fun storeEncryptedPayload(itemId: String, envelopeJson: String): String =
+        blobStore?.storePayload(EncryptedBlobStore.mainBlobFileName(itemId), envelopeJson)
+            ?: envelopeJson
+
+    fun storeConflictPayload(itemId: String, envelopeJson: String): String =
+        blobStore?.storePayload(EncryptedBlobStore.conflictBlobFileName(itemId), envelopeJson)
+            ?: envelopeJson
+
+    fun readEncryptedPayload(entity: VaultEntity): String =
+        blobStore?.resolvePayload(entity.encryptedPayload) ?: entity.encryptedPayload
+
+    fun readConflictPayload(entity: VaultEntity): String? =
+        entity.conflictRemotePayload?.let { stored ->
+            blobStore?.resolvePayload(stored) ?: stored
+        }
+
+    fun deleteConflictBlob(itemId: String) {
+        blobStore?.deleteConflictBlob(itemId)
+    }
+
+    suspend fun hardDeleteLocalItem(itemId: String) {
+        decryptedCache.remove(itemId)
+        vaultDao.hardDeleteById(itemId)
+        blobStore?.deleteItemBlobs(itemId)
+    }
+
+    suspend fun clearLocalItems() {
+        decryptedCache.clear()
+        vaultDao.clearAll()
+        blobStore?.clearAll()
+    }
+
     suspend fun logoutAndResetLocalVault() = withContext(Dispatchers.IO) {
+        decryptedCache.clear()
         _activeMasterKey.value = null
         vaultDao.clearAll()
+        blobStore?.clearAll()
         preferences.clearAllVaultAccountData()
     }
 
@@ -97,7 +180,7 @@ class VaultRepository(
             val meta = Aes256Crypto.createVaultMeta(masterKey, salt)
             val metaJson = metaAdapter.toJson(meta)
 
-            vaultDao.clearAll()
+            clearLocalItems()
             preferences.saveVaultMeta(metaJson, sha = null)
             _activeMasterKey.value = masterKey
 
@@ -237,7 +320,7 @@ class VaultRepository(
             val key = _activeMasterKey.value ?: throw IllegalStateException("Vault is locked.")
             val base64 = when {
                 rawBytes != null -> Base64.encodeToString(rawBytes, Base64.NO_WRAP)
-                !existingBase64Content.isNullOrBlank() -> existingBase64Content
+                existingBase64Content != null -> existingBase64Content
                 else -> throw IllegalArgumentException("No file content selected.")
             }
             val payload = FilePayload(
@@ -299,8 +382,9 @@ class VaultRepository(
         runCatching {
             val existing = vaultDao.getById(id) ?: return@runCatching
             if (existing.remoteSha.isNullOrBlank()) {
-                vaultDao.hardDeleteById(id)
+                hardDeleteLocalItem(id)
             } else {
+                decryptedCache.remove(id)
                 vaultDao.upsert(
                     existing.copy(
                         syncStatus = SyncStatus.PENDING_DELETE.name,
@@ -344,13 +428,16 @@ class VaultRepository(
                     reEncrypted.add(entity)
                     continue
                 }
-                val oldEnvelope = envelopeAdapter.fromJson(entity.encryptedPayload)
+                val rawEnvelopeJson = readEncryptedPayload(entity)
+                val oldEnvelope = envelopeAdapter.fromJson(rawEnvelopeJson)
                     ?: throw IllegalStateException("Failed to read envelope for ${entity.id}")
                 val plaintext = Aes256Crypto.decrypt(oldEnvelope, oldKey)
                 val newEnvelope = Aes256Crypto.encrypt(plaintext, newKey)
+                val storedPayload = storeEncryptedPayload(entity.id, envelopeAdapter.toJson(newEnvelope))
+                deleteConflictBlob(entity.id)
                 reEncrypted.add(
                     entity.copy(
-                        encryptedPayload = envelopeAdapter.toJson(newEnvelope),
+                        encryptedPayload = storedPayload,
                         syncStatus = SyncStatus.PENDING_PUSH.name,
                         updatedAt = System.currentTimeMillis(),
                         conflictRemotePayload = null,
@@ -360,6 +447,7 @@ class VaultRepository(
                 reEncryptedCount++
             }
 
+            decryptedCache.clear()
             vaultDao.upsertAll(reEncrypted)
             preferences.saveVaultMeta(newMetaJson, sha = preferences.getVaultMetaSha())
             _activeMasterKey.value = newKey
@@ -393,12 +481,13 @@ class VaultRepository(
         val existing = existingId?.let { vaultDao.getById(it) }
         val envelope = Aes256Crypto.encryptString(plaintextJson, key)
         val envelopeJson = envelopeAdapter.toJson(envelope)
+        val storedPayload = storeEncryptedPayload(id, envelopeJson)
         val remotePath = existing?.remotePath ?: "${category.folderName}/$id.enc"
 
         val entity = VaultEntity(
             id = id,
             category = category.name,
-            encryptedPayload = envelopeJson,
+            encryptedPayload = storedPayload,
             remotePath = remotePath,
             remoteSha = existing?.remoteSha,
             syncStatus = SyncStatus.PENDING_PUSH.name,
@@ -406,13 +495,15 @@ class VaultRepository(
             conflictRemotePayload = existing?.conflictRemotePayload,
             conflictRemoteSha = existing?.conflictRemoteSha
         )
+        decryptedCache.remove(id)
         vaultDao.upsert(entity)
         return id
     }
 
     private fun decryptEntitySafely(entity: VaultEntity, key: SecretKey): DecryptedVaultItem? {
         return try {
-            val envelope = envelopeAdapter.fromJson(entity.encryptedPayload) ?: return null
+            val rawEnvelopeJson = readEncryptedPayload(entity)
+            val envelope = envelopeAdapter.fromJson(rawEnvelopeJson) ?: return null
             val json = Aes256Crypto.decryptString(envelope, key)
             val status = SyncStatus.fromName(entity.syncStatus)
             when (VaultCategory.fromName(entity.category)) {
@@ -468,7 +559,7 @@ class VaultRepository(
                     )
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }

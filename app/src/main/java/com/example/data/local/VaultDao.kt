@@ -11,6 +11,9 @@ interface VaultDao {
     @Query("SELECT * FROM vault_items ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<VaultEntity>>
 
+    @Query("SELECT syncStatus FROM vault_items")
+    fun observeSyncStatuses(): Flow<List<String>>
+
     @Query("SELECT * FROM vault_items ORDER BY updatedAt DESC")
     suspend fun getAllOnce(): List<VaultEntity>
 

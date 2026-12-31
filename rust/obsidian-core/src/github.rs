@@ -227,9 +227,9 @@ impl GitHubClient {
 
     pub fn with_base_urls(api_base: &str, oauth_base: &str) -> Self {
         let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(20))
-            .timeout_read(Duration::from_secs(30))
-            .timeout_write(Duration::from_secs(30))
+            .timeout_connect(Duration::from_secs(25))
+            .timeout_read(Duration::from_secs(120))
+            .timeout_write(Duration::from_secs(120))
             .user_agent(USER_AGENT)
             .build();
         Self {

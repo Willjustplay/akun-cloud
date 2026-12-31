@@ -172,7 +172,7 @@ class GitHubSyncRepository(
                 )
             }
 
-            vaultDao.clearAll()
+            vaultRepository.clearLocalItems()
             preferences.saveVaultMeta(metaJson, sha = metaBody.sha)
             preferences.saveGitHubConfig(
                 owner = cleanOwner,
@@ -235,7 +235,7 @@ class GitHubSyncRepository(
                 throw IllegalArgumentException("Incorrect Master Password for @${provisioned.owner}/${provisioned.repo}.")
             }
 
-            vaultDao.clearAll()
+            vaultRepository.clearLocalItems()
             preferences.saveVaultMeta(metaJson, sha = metaSha)
             preferences.saveGitHubConfig(
                 owner = provisioned.owner,
@@ -329,7 +329,7 @@ class GitHubSyncRepository(
                 throw IllegalArgumentException("Incorrect Master Password for this GitHub vault.")
             }
 
-            vaultDao.clearAll()
+            vaultRepository.clearLocalItems()
             preferences.saveVaultMeta(metaJson, sha = metaBody.sha)
             preferences.saveGitHubConfig(
                 owner = cleanOwner,
@@ -448,11 +448,12 @@ class GitHubSyncRepository(
                 }
 
                 if (existing == null) {
+                    val storedPayload = vaultRepository.storeEncryptedPayload(id, envelopeJson)
                     vaultDao.upsert(
                         VaultEntity(
                             id = id,
                             category = category.name,
-                            encryptedPayload = envelopeJson,
+                            encryptedPayload = storedPayload,
                             remotePath = entry.path,
                             remoteSha = entry.sha,
                             syncStatus = SyncStatus.SYNCED.name,
@@ -463,9 +464,11 @@ class GitHubSyncRepository(
                 } else {
                     val localStatus = SyncStatus.fromName(existing.syncStatus)
                     if (localStatus == SyncStatus.SYNCED) {
+                        val storedPayload = vaultRepository.storeEncryptedPayload(id, envelopeJson)
+                        vaultRepository.deleteConflictBlob(id)
                         vaultDao.upsert(
                             existing.copy(
-                                encryptedPayload = envelopeJson,
+                                encryptedPayload = storedPayload,
                                 remoteSha = entry.sha,
                                 syncStatus = SyncStatus.SYNCED.name,
                                 updatedAt = System.currentTimeMillis(),
@@ -476,10 +479,11 @@ class GitHubSyncRepository(
                         pulledCount++
                     } else if (existing.remoteSha != entry.sha) {
                         // Local pending edit/delete conflicts with remote update
+                        val storedConflict = vaultRepository.storeConflictPayload(id, envelopeJson)
                         vaultDao.upsert(
                             existing.copy(
                                 syncStatus = SyncStatus.CONFLICT.name,
-                                conflictRemotePayload = envelopeJson,
+                                conflictRemotePayload = storedConflict,
                                 conflictRemoteSha = entry.sha
                             )
                         )
@@ -494,7 +498,7 @@ class GitHubSyncRepository(
                 if (SyncStatus.fromName(local.syncStatus) == SyncStatus.SYNCED &&
                     local.remotePath !in remotePathsSeen
                 ) {
-                    vaultDao.hardDeleteById(local.id)
+                    vaultRepository.hardDeleteLocalItem(local.id)
                     deletedCount++
                 }
             }
@@ -547,7 +551,8 @@ class GitHubSyncRepository(
                 )
             )
             if (!metaPutResp.isSuccessful) {
-                throw IllegalStateException(formatHttpError(metaPutResp.code(), "Push vault_meta.json"))
+                val detail = extractGitHubErrorDetail(metaPutResp.errorBody()?.string())
+                throw IllegalStateException(formatHttpError(metaPutResp.code(), "Push vault_meta.json", detail))
             }
             metaPutResp.body()?.content?.sha?.let { preferences.saveVaultMetaSha(it) }
 
@@ -566,6 +571,7 @@ class GitHubSyncRepository(
                 val category = VaultCategory.fromName(entity.category)
                 onProgress("Pushing ${entity.remotePath} (${index + 1}/${pendingPush.size})…")
 
+                val rawEnvelopeJson = vaultRepository.readEncryptedPayload(entity)
                 val putResp = api.putFileContent(
                     authHeader = auth,
                     owner = config.owner,
@@ -573,7 +579,7 @@ class GitHubSyncRepository(
                     path = entity.remotePath,
                     request = GitHubPutContentRequest(
                         message = "vault(${category.folderName}): sync encrypted item ${entity.id.take(8)}",
-                        content = encodeStringToGitHubBase64(entity.encryptedPayload),
+                        content = encodeStringToGitHubBase64(rawEnvelopeJson),
                         branch = config.branch,
                         sha = entity.remoteSha
                     )
@@ -582,6 +588,7 @@ class GitHubSyncRepository(
                 when {
                     putResp.isSuccessful -> {
                         val newSha = putResp.body()?.content?.sha ?: entity.remoteSha
+                        vaultRepository.deleteConflictBlob(entity.id)
                         vaultDao.upsert(
                             entity.copy(
                                 remoteSha = newSha,
@@ -593,14 +600,30 @@ class GitHubSyncRepository(
                         pushedCount++
                     }
 
-                    putResp.code() == 409 || putResp.code() == 422 -> {
+                    putResp.code() == 409 -> {
                         vaultDao.upsert(entity.copy(syncStatus = SyncStatus.CONFLICT.name))
                         newConflicts++
                         notes.add("SHA mismatch on ${entity.remotePath} — Pull to resolve conflict.")
                     }
 
+                    putResp.code() == 422 -> {
+                        val detail = extractGitHubErrorDetail(putResp.errorBody()?.string())
+                        val isShaMismatch = detail?.contains("sha", ignoreCase = true) == true ||
+                            !entity.remoteSha.isNullOrBlank()
+                        if (isShaMismatch) {
+                            vaultDao.upsert(entity.copy(syncStatus = SyncStatus.CONFLICT.name))
+                            newConflicts++
+                            notes.add("SHA mismatch on ${entity.remotePath} — Pull to resolve conflict.")
+                        } else {
+                            throw IllegalStateException(
+                                formatHttpError(422, "Push ${entity.remotePath}", detail)
+                            )
+                        }
+                    }
+
                     else -> {
-                        throw IllegalStateException(formatHttpError(putResp.code(), "Push ${entity.remotePath}"))
+                        val detail = extractGitHubErrorDetail(putResp.errorBody()?.string())
+                        throw IllegalStateException(formatHttpError(putResp.code(), "Push ${entity.remotePath}", detail))
                     }
                 }
             }
@@ -610,7 +633,7 @@ class GitHubSyncRepository(
                 val category = VaultCategory.fromName(entity.category)
                 val sha = entity.remoteSha
                 if (sha.isNullOrBlank()) {
-                    vaultDao.hardDeleteById(entity.id)
+                    vaultRepository.hardDeleteLocalItem(entity.id)
                     deletedCount++
                     continue
                 }
@@ -627,14 +650,15 @@ class GitHubSyncRepository(
                     )
                 )
                 if (delResp.isSuccessful || delResp.code() == 404) {
-                    vaultDao.hardDeleteById(entity.id)
+                    vaultRepository.hardDeleteLocalItem(entity.id)
                     deletedCount++
                 } else if (delResp.code() == 409) {
                     vaultDao.upsert(entity.copy(syncStatus = SyncStatus.CONFLICT.name))
                     newConflicts++
                     notes.add("Delete conflict on ${entity.remotePath} — Pull first.")
                 } else {
-                    throw IllegalStateException(formatHttpError(delResp.code(), "Delete ${entity.remotePath}"))
+                    val detail = extractGitHubErrorDetail(delResp.errorBody()?.string())
+                    throw IllegalStateException(formatHttpError(delResp.code(), "Delete ${entity.remotePath}", detail))
                 }
             }
 
@@ -663,6 +687,7 @@ class GitHubSyncRepository(
                     ?: throw IllegalStateException("Conflict item not found.")
 
                 if (keepLocal) {
+                    vaultRepository.deleteConflictBlob(itemId)
                     vaultDao.upsert(
                         entity.copy(
                             remoteSha = entity.conflictRemoteSha ?: entity.remoteSha,
@@ -673,11 +698,13 @@ class GitHubSyncRepository(
                         )
                     )
                 } else {
-                    val remotePayload = entity.conflictRemotePayload
+                    val remotePayload = vaultRepository.readConflictPayload(entity)
                         ?: throw IllegalStateException("Remote payload missing. Pull from GitHub first.")
+                    val storedMain = vaultRepository.storeEncryptedPayload(itemId, remotePayload)
+                    vaultRepository.deleteConflictBlob(itemId)
                     vaultDao.upsert(
                         entity.copy(
-                            encryptedPayload = remotePayload,
+                            encryptedPayload = storedMain,
                             remoteSha = entity.conflictRemoteSha ?: entity.remoteSha,
                             syncStatus = SyncStatus.SYNCED.name,
                             conflictRemotePayload = null,
@@ -705,12 +732,21 @@ class GitHubSyncRepository(
         return String(Base64.decode(cleaned, Base64.DEFAULT), Charsets.UTF_8)
     }
 
-    private fun formatHttpError(code: Int, action: String): String = when (code) {
-        401 -> "$action failed (401): Invalid or expired Personal Access Token."
-        403 -> "$action failed (403): Missing 'Contents: Read and write' permission or rate limit exceeded."
-        404 -> "$action failed (404): Repository, branch, or file not found. Check owner/repo spelling and PAT access."
-        409 -> "$action failed (409): Remote branch or file SHA conflict. Pull latest changes first."
-        422 -> "$action failed (422): Invalid file payload or SHA mismatch."
-        else -> "$action failed with GitHub HTTP $code."
+    private fun extractGitHubErrorDetail(rawBody: String?): String? {
+        if (rawBody.isNullOrBlank()) return null
+        val match = Regex("\"message\"\\s*:\\s*\"([^\"]+)\"").find(rawBody)
+        return match?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun formatHttpError(code: Int, action: String, detail: String? = null): String {
+        val suffix = if (!detail.isNullOrBlank()) " ($detail)" else ""
+        return when (code) {
+            401 -> "$action failed (401): Invalid or expired Personal Access Token.$suffix"
+            403 -> "$action failed (403): Missing 'Contents: Read and write' permission or rate limit exceeded.$suffix"
+            404 -> "$action failed (404): Repository, branch, or file not found. Check owner/repo spelling and PAT access.$suffix"
+            409 -> "$action failed (409): Remote branch or file SHA conflict. Pull latest changes first.$suffix"
+            422 -> "$action failed (422): Invalid file payload or SHA mismatch.$suffix"
+            else -> "$action failed with GitHub HTTP $code.$suffix"
+        }
     }
 }

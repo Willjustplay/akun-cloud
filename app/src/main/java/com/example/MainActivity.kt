@@ -58,9 +58,10 @@ class MainActivity : FragmentActivity() {
 
         val initError = runCatching {
             val database = VaultDatabase.getInstance(applicationContext)
+            val blobStore = com.example.data.local.EncryptedBlobStore(applicationContext)
             val keystoreManager = KeystoreVaultManager()
             val preferences = VaultPreferences(applicationContext, keystoreManager)
-            val vaultRepository = VaultRepository(database.vaultDao(), preferences, keystoreManager)
+            val vaultRepository = VaultRepository(database.vaultDao(), preferences, keystoreManager, blobStore)
             val gitHubApi = GitHubClientFactory.createApi()
             val gitHubOAuthApi = GitHubClientFactory.createOAuthApi()
             val syncRepository = GitHubSyncRepository(gitHubApi, vaultRepository)

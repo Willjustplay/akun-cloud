@@ -45,4 +45,15 @@ class PermissionsAndLogoutTest {
         recycled.recycle()
         assertNull(QrLoginCodec.decodeQrFromBitmap(recycled))
     }
+
+    @Test
+    fun `android 14 partial media access satisfies media read permission check`() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val shadowApp = org.robolectric.Shadows.shadowOf(app)
+
+        assertFalse(AppPermissionsHelper.hasMediaReadPermission(app))
+
+        shadowApp.grantPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        assertTrue(AppPermissionsHelper.hasMediaReadPermission(app))
+    }
 }

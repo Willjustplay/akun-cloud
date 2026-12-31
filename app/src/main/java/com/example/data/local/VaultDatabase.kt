@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [VaultEntity::class],
@@ -18,12 +19,21 @@ abstract class VaultDatabase : RoomDatabase() {
         private var instance: VaultDatabase? = null
 
         fun getInstance(context: Context): VaultDatabase {
+            val appContext = context.applicationContext
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
-                    context.applicationContext,
+                    appContext,
                     VaultDatabase::class.java,
                     "obsidian_vault.db"
-                ).build().also { instance = it }
+                )
+                    .addCallback(object : Callback() {
+                        override fun onOpen(db: SupportSQLiteDatabase) {
+                            super.onOpen(db)
+                            EncryptedBlobStore(appContext).migrateOversizedSqliteRows(db)
+                        }
+                    })
+                    .build()
+                    .also { instance = it }
             }
         }
     }

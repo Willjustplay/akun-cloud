@@ -119,9 +119,9 @@ object GitHubClientFactory {
     fun createApi(): GitHubApiService {
         // Security: Never attach body/header HTTP logging interceptor to prevent token/PAT leakage in Logcat
         val client = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(60, TimeUnit.SECONDS)
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(180, TimeUnit.SECONDS)
+            .writeTimeout(180, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val request = chain.request().newBuilder()
                     .header("Accept", "application/vnd.github+json")

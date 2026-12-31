@@ -85,7 +85,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${{ github.ref_name }}"
           else
-            TAG="v1.5.0-debug"
+            TAG="v1.5.1-debug"
           fi
           mkdir -p dist-android
           APK_NAME="ObsidianVault-${TAG}.apk"
@@ -132,7 +132,7 @@ jobs:
           if ("${{ github.ref }}".StartsWith("refs/tags/")) {
             $TAG = "${{ github.ref_name }}"
           } else {
-            $TAG = "v1.5.0-debug"
+            $TAG = "v1.5.1-debug"
           }
           New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
           $EXE_NAME = "ObsidianVault-$TAG-Windows-x64.exe"
@@ -171,7 +171,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${{ github.ref_name }}"
           else
-            TAG="v1.5.0-debug"
+            TAG="v1.5.1-debug"
           fi
 
           APK_NAME=$(cat release-assets/android.filename | tr -d '\r\n')

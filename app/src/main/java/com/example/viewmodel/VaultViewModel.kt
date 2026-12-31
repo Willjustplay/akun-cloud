@@ -2,7 +2,6 @@ package com.example.viewmodel
 
 import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
@@ -14,6 +13,7 @@ import com.example.data.repository.ProvisionedGitHubRepo
 import com.example.data.repository.VaultRepository
 import com.example.security.GitHubRepoConfig
 import com.example.security.QrLoginCodec
+import com.example.security.VaultFileHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,6 +56,8 @@ class VaultViewModel(
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
     private var backgroundedAtMillis: Long = 0L
+    @Volatile
+    private var suppressNextAutoLock: Boolean = false
 
     private val authStateFlow = combine(
         vaultRepository.preferences.securitySettingsFlow,
@@ -490,7 +492,15 @@ class VaultViewModel(
         }
     }
 
+    fun suppressNextBackgroundAutoLock() {
+        suppressNextAutoLock = true
+    }
+
     fun onAppBackgrounded() {
+        if (suppressNextAutoLock) {
+            backgroundedAtMillis = 0L
+            return
+        }
         if (uiState.value.isUnlocked) {
             backgroundedAtMillis = System.currentTimeMillis()
             if (uiState.value.securitySettings.autoLockMinutes == 0) {
@@ -500,6 +510,11 @@ class VaultViewModel(
     }
 
     fun onAppResumed() {
+        if (suppressNextAutoLock) {
+            suppressNextAutoLock = false
+            backgroundedAtMillis = 0L
+            return
+        }
         val minutes = uiState.value.securitySettings.autoLockMinutes
         if (uiState.value.isUnlocked && minutes > 0 && backgroundedAtMillis > 0L) {
             val elapsedMs = System.currentTimeMillis() - backgroundedAtMillis
@@ -582,34 +597,19 @@ class VaultViewModel(
         notes: String,
         tagsRaw: String,
         isFavorite: Boolean,
-        onDone: () -> Unit
+        onDone: () -> Unit,
+        onError: (String) -> Unit = {}
     ) {
+        val appContext = context.applicationContext
         viewModelScope.launch {
             val readResult = withContext(Dispatchers.IO) {
                 runCatching {
-                    val resolver = context.contentResolver
-                    var displayName = "encrypted_file"
-                    var size = -1L
-                    resolver.query(uri, null, null, null, null)?.use { cursor ->
-                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                        if (cursor.moveToFirst()) {
-                            if (nameIdx >= 0) displayName = cursor.getString(nameIdx) ?: displayName
-                            if (sizeIdx >= 0) size = cursor.getLong(sizeIdx)
-                        }
-                    }
-                    if (size > MAX_FILE_BYTES) {
+                    val metadata = VaultFileHelper.resolvePickedFileMetadata(appContext, uri)
+                    if (metadata.sizeBytes > MAX_FILE_BYTES) {
                         throw IllegalArgumentException("File exceeds 15 MB GitHub vault limit.")
                     }
-                    val bytes = resolver.openInputStream(uri)?.use { stream ->
-                        val data = stream.readBytes()
-                        if (data.size.toLong() > MAX_FILE_BYTES) {
-                            throw IllegalArgumentException("File exceeds 15 MB GitHub vault limit.")
-                        }
-                        data
-                    } ?: throw IllegalStateException("Could not read selected file.")
-                    val mime = resolver.getType(uri) ?: "application/octet-stream"
-                    Triple(displayName, mime, bytes)
+                    val bytes = VaultFileHelper.readFileBytesWithLimit(appContext, uri, MAX_FILE_BYTES)
+                    Triple(metadata.displayName, metadata.mimeType, bytes)
                 }
             }
 
@@ -630,10 +630,14 @@ class VaultViewModel(
                     _snackbarEvents.tryEmit("File '$fileName' encrypted with AES-256-GCM.")
                     onDone()
                 }.onFailure { e ->
-                    _snackbarEvents.tryEmit(e.message ?: "Encryption failed.")
+                    val msg = formatFileError(e, "Encryption failed.")
+                    _snackbarEvents.tryEmit(msg)
+                    onError(msg)
                 }
             }.onFailure { e ->
-                _snackbarEvents.tryEmit(e.message ?: "Failed to import file.")
+                val msg = formatFileError(e, "Failed to import file.")
+                _snackbarEvents.tryEmit(msg)
+                onError(msg)
             }
         }
     }
@@ -644,7 +648,8 @@ class VaultViewModel(
         notes: String,
         tagsRaw: String,
         isFavorite: Boolean,
-        onDone: () -> Unit
+        onDone: () -> Unit,
+        onError: (String) -> Unit = {}
     ) {
         val tags = tagsRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         viewModelScope.launch {
@@ -663,17 +668,20 @@ class VaultViewModel(
                 _snackbarEvents.tryEmit("File metadata updated.")
                 onDone()
             }.onFailure { e ->
-                _snackbarEvents.tryEmit(e.message ?: "Failed to update file.")
+                val msg = formatFileError(e, "Failed to update file.")
+                _snackbarEvents.tryEmit(msg)
+                onError(msg)
             }
         }
     }
 
     fun exportDecryptedFile(context: Context, item: DecryptedVaultItem.FileItem, targetUri: Uri) {
+        val appContext = context.applicationContext
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val bytes = vaultRepository.decodeFileBytes(item)
-                    context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                    appContext.contentResolver.openOutputStream(targetUri)?.use { out ->
                         out.write(bytes)
                         out.flush()
                     } ?: throw IllegalStateException("Unable to open export destination.")
@@ -682,9 +690,36 @@ class VaultViewModel(
             result.onSuccess {
                 _snackbarEvents.tryEmit("Decrypted '${item.fileName}' exported successfully.")
             }.onFailure { e ->
-                _snackbarEvents.tryEmit(e.message ?: "Failed to export file.")
+                _snackbarEvents.tryEmit(formatFileError(e, "Failed to export file."))
             }
         }
+    }
+
+    fun exportDecryptedFileToDownloads(context: Context, item: DecryptedVaultItem.FileItem) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = vaultRepository.decodeFileBytes(item)
+                    VaultFileHelper.saveBytesToDownloadsFolder(
+                        context = appContext,
+                        fileName = item.fileName,
+                        mimeType = item.mimeType,
+                        bytes = bytes
+                    )
+                }
+            }
+            result.onSuccess { savedPath ->
+                _snackbarEvents.tryEmit("Decrypted file saved to $savedPath.")
+            }.onFailure { e ->
+                _snackbarEvents.tryEmit(formatFileError(e, "Failed to save file to Downloads."))
+            }
+        }
+    }
+
+    private fun formatFileError(error: Throwable, fallback: String): String = when (error) {
+        is OutOfMemoryError -> "Not enough memory to process this file right now. Close other apps or choose a smaller file."
+        else -> error.message?.takeIf { it.isNotBlank() } ?: fallback
     }
 
     fun toggleFavorite(item: DecryptedVaultItem) {

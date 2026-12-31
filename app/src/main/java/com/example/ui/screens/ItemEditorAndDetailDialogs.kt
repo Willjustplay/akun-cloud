@@ -1,14 +1,22 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.net.Uri
-import android.provider.OpenableColumns
+import android.os.Build
+import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,17 +25,27 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -36,6 +54,8 @@ import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +66,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,13 +82,21 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.data.model.DecryptedVaultItem
 import com.example.data.model.SyncStatus
 import com.example.security.Aes256Crypto
+import com.example.security.AppPermissionsHelper
+import com.example.security.DeviceStorageFile
+import com.example.security.VaultFileHelper
 import com.example.ui.components.ObsidianCard
 import com.example.ui.components.PasswordStrengthMeter
 import com.example.ui.components.SyncStatusBadge
@@ -75,8 +105,12 @@ import com.example.ui.components.categoryIcon
 import com.example.ui.components.copyToClipboard
 import com.example.ui.components.formatFileSize
 import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.DangerCrimson
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.SyncCyan
+import com.example.ui.theme.VaultEmerald
 import com.example.ui.theme.WarningAmber
+import com.example.viewmodel.VaultViewModel
 
 @Composable
 fun AccountEditorDialog(
@@ -338,6 +372,7 @@ fun NoteEditorDialog(
 @Composable
 fun FileEditorDialog(
     existing: DecryptedVaultItem.FileItem? = null,
+    onBeforeLaunchExternalPicker: () -> Unit = {},
     onDismiss: () -> Unit,
     onImportNewFile: (
         uri: Uri,
@@ -345,58 +380,180 @@ fun FileEditorDialog(
         title: String,
         notes: String,
         tagsRaw: String,
-        isFavorite: Boolean
+        isFavorite: Boolean,
+        onError: (String) -> Unit
     ) -> Unit,
     onUpdateExistingMetadata: (
         item: DecryptedVaultItem.FileItem,
         title: String,
         notes: String,
         tagsRaw: String,
-        isFavorite: Boolean
+        isFavorite: Boolean,
+        onError: (String) -> Unit
     ) -> Unit
 ) {
     val context = LocalContext.current
-    var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedUri = remember(selectedUriString) {
+        selectedUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    }
     var selectedFileName by rememberSaveable { mutableStateOf(existing?.fileName.orEmpty()) }
     var selectedFileSize by rememberSaveable { mutableStateOf(existing?.fileSizeBytes ?: 0L) }
     var title by rememberSaveable { mutableStateOf(existing?.title.orEmpty()) }
     var notes by rememberSaveable { mutableStateOf(existing?.notes.orEmpty()) }
     var tagsRaw by rememberSaveable { mutableStateOf(existing?.tags?.joinToString(", ").orEmpty()) }
     var isFavorite by rememberSaveable { mutableStateOf(existing?.isFavorite ?: false) }
+    var pickerError by rememberSaveable { mutableStateOf<String?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
+    var showInAppStoragePicker by remember { mutableStateOf(false) }
 
+    fun handlePickedUri(uri: Uri?) {
+        if (uri == null) return
+        pickerError = null
+        val metadata = runCatching {
+            VaultFileHelper.resolvePickedFileMetadata(context, uri)
+        }.getOrElse { err ->
+            pickerError = err.message ?: "Could not inspect selected file. Try choosing another file."
+            return
+        }
+        selectedUriString = uri.toString()
+        selectedFileName = metadata.displayName
+        selectedFileSize = metadata.sizeBytes
+        if (title.isBlank()) {
+            title = metadata.displayName
+        }
+        if (metadata.sizeBytes > VaultViewModel.MAX_FILE_BYTES) {
+            pickerError = "Selected file (${formatFileSize(metadata.sizeBytes)}) exceeds the 15 MB GitHub vault limit. Please pick a smaller file."
+        }
+    }
+
+    // Tier 1: SAF OpenDocument
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            selectedUri = uri
-            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (cursor.moveToFirst()) {
-                    if (nameIdx >= 0) {
-                        val name = cursor.getString(nameIdx).orEmpty()
-                        selectedFileName = name
-                        if (title.isBlank()) title = name
-                    }
-                    if (sizeIdx >= 0) {
-                        selectedFileSize = cursor.getLong(sizeIdx)
-                    }
-                }
-            }
+        handlePickedUri(uri)
+    }
+
+    // Tier 2: Legacy GetContent (works on OEM ROMs where DocumentsUI is disabled)
+    val getContentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        handlePickedUri(uri)
+    }
+
+    // Tier 3: Generic chooser / OEM file manager / ACTION_PICK fallback
+    val fallbackActivityLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            handlePickedUri(result.data?.data)
         }
     }
+
+    // Tier 4: Modern Android Photo Picker (images & videos without requiring DocumentsUI)
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        handlePickedUri(uri)
+    }
+
+    fun launchBestFilePicker() {
+        pickerError = null
+        onBeforeLaunchExternalPicker()
+
+        // Tier 1: SAF OpenDocument
+        val openDocLaunched = runCatching {
+            openDocumentLauncher.launch(arrayOf("*/*"))
+            true
+        }.getOrDefault(false)
+        if (openDocLaunched) return
+
+        // Tier 2: GetContent
+        val getContentLaunched = runCatching {
+            getContentLauncher.launch("*/*")
+            true
+        }.getOrDefault(false)
+        if (getContentLaunched) return
+
+        // Tier 3: Chooser wrapping ACTION_GET_CONTENT
+        val chooserLaunched = runCatching {
+            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "*/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            fallbackActivityLauncher.launch(Intent.createChooser(intent, "Select file to encrypt"))
+            true
+        }.getOrDefault(false)
+        if (chooserLaunched) return
+
+        // Tier 4: Modern Android Photo Picker (Android 11+ / 13–16)
+        if (runCatching { ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context) }.getOrDefault(false)) {
+            val mediaLaunched = runCatching {
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                )
+                true
+            }.getOrDefault(false)
+            if (mediaLaunched) return
+        }
+
+        // Tier 5: Built-in Device Storage Browser (works even with zero external file picker apps!)
+        showInAppStoragePicker = true
+    }
+
+    fun launchMediaPicker() {
+        pickerError = null
+        onBeforeLaunchExternalPicker()
+
+        if (runCatching { ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context) }.getOrDefault(false)) {
+            val launched = runCatching {
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                )
+                true
+            }.getOrDefault(false)
+            if (launched) return
+        }
+
+        val pickIntent = Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI).apply {
+            type = "image/*"
+        }
+        val pickLaunched = runCatching {
+            fallbackActivityLauncher.launch(pickIntent)
+            true
+        }.getOrDefault(false)
+        if (pickLaunched) return
+
+        showInAppStoragePicker = true
+    }
+
+    if (showInAppStoragePicker) {
+        InAppDeviceFilePickerDialog(
+            onFileSelected = { uri ->
+                showInAppStoragePicker = false
+                handlePickedUri(uri)
+            },
+            onDismiss = { showInAppStoragePicker = false }
+        )
+    }
+
+    val isOversized = selectedFileSize > VaultViewModel.MAX_FILE_BYTES
 
     FullWidthObsidianDialog(
         title = if (existing == null) "Encrypt File into Vault" else "Edit Encrypted File",
         isFavorite = isFavorite,
         onToggleFavorite = { isFavorite = !isFavorite },
-        onDismiss = onDismiss
+        onDismiss = { if (!isSaving) onDismiss() }
     ) {
         Surface(
-            onClick = { openDocumentLauncher.launch(arrayOf("*/*")) },
+            onClick = { if (!isSaving) launchBestFilePicker() },
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)),
+            border = BorderStroke(
+                1.dp,
+                if (isOversized) DangerCrimson.copy(alpha = 0.7f)
+                else MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("pick_file_button")
@@ -408,31 +565,104 @@ fun FileEditorDialog(
                 Icon(
                     imageVector = Icons.Filled.AttachFile,
                     contentDescription = "Choose file",
-                    tint = MaterialTheme.colorScheme.secondary
+                    tint = if (isOversized) DangerCrimson else MaterialTheme.colorScheme.secondary
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = selectedFileName.ifBlank { "Tap to select a file (up to 15 MB)" },
                         style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         fontFamily = if (selectedFileName.isNotBlank()) JetBrainsMonoFontFamily else MaterialTheme.typography.titleSmall.fontFamily
                     )
                     Text(
-                        text = if (selectedFileSize > 0L) {
-                            "${formatFileSize(selectedFileSize)} · Zero-permission Android picker"
-                        } else {
-                            "PDF, certificates, keys, images, documents"
+                        text = when {
+                            isOversized -> "${formatFileSize(selectedFileSize)} · Exceeds 15 MB limit"
+                            selectedFileSize > 0L -> "${formatFileSize(selectedFileSize)} · Ready for AES-256-GCM encryption"
+                            selectedUri != null -> "File selected · Ready for AES-256-GCM encryption"
+                            else -> "PDF, certificates, keys, images, documents"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (isOversized) DangerCrimson else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { showInAppStoragePicker = true },
+                enabled = !isSaving,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("browse_builtin_storage_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FolderOpen,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Browse Storage",
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            OutlinedButton(
+                onClick = { launchMediaPicker() },
+                enabled = !isSaving,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("pick_media_file_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PhotoLibrary,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Photos & Media",
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = !pickerError.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, DangerCrimson.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+            ) {
+                Text(
+                    text = pickerError.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+
         Spacer(modifier = Modifier.height(12.dp))
         OutlinedTextField(
             value = title,
             onValueChange = { title = it },
+            enabled = !isSaving,
             label = { Text("Vault Label *") },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
@@ -444,6 +674,7 @@ fun FileEditorDialog(
         OutlinedTextField(
             value = tagsRaw,
             onValueChange = { tagsRaw = it },
+            enabled = !isSaving,
             label = { Text("Tags (comma separated)") },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
@@ -453,6 +684,7 @@ fun FileEditorDialog(
         OutlinedTextField(
             value = notes,
             onValueChange = { notes = it },
+            enabled = !isSaving,
             label = { Text("Notes (optional)") },
             minLines = 2,
             maxLines = 5,
@@ -466,6 +698,7 @@ fun FileEditorDialog(
         ) {
             OutlinedButton(
                 onClick = onDismiss,
+                enabled = !isSaving,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp),
@@ -476,20 +709,39 @@ fun FileEditorDialog(
             Button(
                 onClick = {
                     val uri = selectedUri
+                    pickerError = null
                     if (uri != null) {
-                        onImportNewFile(uri, existing?.id, title, notes, tagsRaw, isFavorite)
+                        isSaving = true
+                        onImportNewFile(uri, existing?.id, title, notes, tagsRaw, isFavorite) { err ->
+                            isSaving = false
+                            pickerError = err
+                        }
                     } else if (existing != null) {
-                        onUpdateExistingMetadata(existing, title, notes, tagsRaw, isFavorite)
+                        isSaving = true
+                        onUpdateExistingMetadata(existing, title, notes, tagsRaw, isFavorite) { err ->
+                            isSaving = false
+                            pickerError = err
+                        }
                     }
                 },
-                enabled = (selectedUri != null || existing != null) && title.isNotBlank(),
+                enabled = !isSaving && !isOversized && (selectedUri != null || existing != null) && title.isNotBlank(),
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
                     .testTag("save_file_button"),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Text("Encrypt & Store")
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Encrypting…")
+                } else {
+                    Text("Encrypt & Store")
+                }
             }
         }
     }
@@ -499,11 +751,13 @@ fun FileEditorDialog(
 fun ItemDetailDialog(
     item: DecryptedVaultItem,
     fileTextPreview: String?,
+    onBeforeLaunchExternalPicker: () -> Unit = {},
     onDismiss: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onToggleFavorite: () -> Unit,
     onExportFile: (DecryptedVaultItem.FileItem, Uri) -> Unit,
+    onExportFileFallbackDownloads: (DecryptedVaultItem.FileItem) -> Unit = {},
     onResolveConflict: (keepLocal: Boolean) -> Unit,
     onCopiedNotice: (String) -> Unit
 ) {
@@ -768,7 +1022,16 @@ fun ItemDetailDialog(
                 }
                 Spacer(modifier = Modifier.height(14.dp))
                 Button(
-                    onClick = { exportLauncher.launch(item.fileName) },
+                    onClick = {
+                        onBeforeLaunchExternalPicker()
+                        val launched = runCatching {
+                            exportLauncher.launch(item.fileName)
+                            true
+                        }.getOrDefault(false)
+                        if (!launched) {
+                            onExportFileFallbackDownloads(item)
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
@@ -969,3 +1232,300 @@ private fun FullWidthObsidianDialog(
         }
     }
 }
+
+private enum class StorageBrowserFilter(val label: String) {
+    ALL("All"),
+    DOCUMENTS("Documents"),
+    IMAGES("Images"),
+    DOWNLOADS("Downloads")
+}
+
+@Composable
+private fun InAppDeviceFilePickerDialog(
+    onFileSelected: (Uri) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasMediaPermission by remember {
+        mutableStateOf(AppPermissionsHelper.hasMediaReadPermission(context))
+    }
+    var isLoading by remember { mutableStateOf(true) }
+    var allFiles by remember { mutableStateOf<List<DeviceStorageFile>>(emptyList()) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var selectedFilter by rememberSaveable { mutableStateOf(StorageBrowserFilter.ALL) }
+    var reloadNonce by remember { mutableStateOf(0) }
+
+    val storagePermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_IMAGES
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMediaPermission = granted || AppPermissionsHelper.hasMediaReadPermission(context)
+        reloadNonce++
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowGranted = AppPermissionsHelper.hasMediaReadPermission(context)
+                if (nowGranted != hasMediaPermission) {
+                    hasMediaPermission = nowGranted
+                    reloadNonce++
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(hasMediaPermission, reloadNonce) {
+        isLoading = true
+        allFiles = VaultFileHelper.queryDeviceStorageFiles(context)
+        isLoading = false
+    }
+
+    val filteredFiles = remember(allFiles, query, selectedFilter) {
+        val q = query.trim()
+        allFiles.filter { file ->
+            val matchesFilter = when (selectedFilter) {
+                StorageBrowserFilter.ALL -> true
+                StorageBrowserFilter.IMAGES -> file.mimeType.startsWith("image/", ignoreCase = true)
+                StorageBrowserFilter.DOWNLOADS -> file.folderLabel.contains("download", ignoreCase = true)
+                StorageBrowserFilter.DOCUMENTS -> !file.mimeType.startsWith("image/", ignoreCase = true) &&
+                    !file.mimeType.startsWith("video/", ignoreCase = true) &&
+                    !file.mimeType.startsWith("audio/", ignoreCase = true)
+            }
+            val matchesQuery = q.isEmpty() ||
+                file.displayName.contains(q, ignoreCase = true) ||
+                file.folderLabel.contains(q, ignoreCase = true)
+            matchesFilter && matchesQuery
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, SyncCyan.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .testTag("in_app_storage_picker_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.FolderOpen,
+                            contentDescription = null,
+                            tint = SyncCyan,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Browse Device Storage",
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = "Close storage browser")
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Select any file up to 15 MB directly from device storage without needing an external file manager.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (!hasMediaPermission) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Grant Storage/Photos access to list more files.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    runCatching { permLauncher.launch(storagePermission) }
+                                        .onFailure { AppPermissionsHelper.openAppSettings(context) }
+                                }
+                            ) {
+                                Text("Grant", color = VaultEmerald)
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search filename or folder…") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(StorageBrowserFilter.entries) { filter ->
+                        FilterChip(
+                            selected = selectedFilter == filter,
+                            onClick = { selectedFilter = filter },
+                            label = { Text(filter.label) }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                when {
+                    isLoading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = SyncCyan)
+                        }
+                    }
+
+                    filteredFiles.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 28.dp, horizontal = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = if (allFiles.isEmpty()) {
+                                    "No accessible files found in Downloads, Documents, or Pictures yet."
+                                } else {
+                                    "No files match this filter."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            if (!hasMediaPermission) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                OutlinedButton(
+                                    onClick = { AppPermissionsHelper.openAppSettings(context) },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Open App Settings")
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 160.dp, max = 380.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(filteredFiles, key = { it.uri.toString() }) { file ->
+                                val oversized = file.sizeBytes > VaultViewModel.MAX_FILE_BYTES
+                                val icon = when {
+                                    file.mimeType.startsWith("image/", ignoreCase = true) -> Icons.Filled.Image
+                                    file.mimeType.startsWith("text/", ignoreCase = true) ||
+                                        file.mimeType.contains("pdf", ignoreCase = true) -> Icons.Filled.Description
+                                    else -> Icons.AutoMirrored.Filled.InsertDriveFile
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (oversized) DangerCrimson.copy(alpha = 0.4f)
+                                        else MaterialTheme.colorScheme.outline
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = !oversized) { onFileSelected(file.uri) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = null,
+                                            tint = if (oversized) DangerCrimson else SyncCyan,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = file.displayName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (oversized) {
+                                                    "${file.folderLabel} · ${formatFileSize(file.sizeBytes)} · Exceeds 15 MB"
+                                                } else {
+                                                    "${file.folderLabel} · ${formatFileSize(file.sizeBytes)}"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (oversized) DangerCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

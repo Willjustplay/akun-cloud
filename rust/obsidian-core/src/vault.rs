@@ -224,7 +224,7 @@ impl VaultService {
     ) -> VaultResult<String> {
         let (base64_content, size) = match (raw_bytes, existing_base64) {
             (Some(bytes), _) => (encode_base64_no_wrap(bytes), bytes.len() as i64),
-            (None, Some(b64)) if !b64.trim().is_empty() => (b64, file_size_bytes),
+            (None, Some(b64)) => (b64, file_size_bytes),
             _ => {
                 return Err(VaultError::InvalidInput(
                     "Select a file to encrypt into the vault.".into(),

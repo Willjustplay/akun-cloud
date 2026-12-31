@@ -719,6 +719,7 @@ fn render_file_editor_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context) {
                         {
                             if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                                 state.file_name = name.to_string();
+                                state.mime_type = infer_mime_type(name).to_string();
                                 if state.title.trim().is_empty() {
                                     state.title = name.to_string();
                                 }
@@ -779,20 +780,29 @@ fn render_file_editor_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context) {
 
     if save_clicked {
         if let ActiveModal::EditFile(state) = &app.active_modal {
+            const MAX_VAULT_FILE_BYTES: u64 = 15 * 1024 * 1024;
             let raw_bytes = match &state.selected_path {
-                Some(path) => match std::fs::read(path) {
-                    Ok(bytes) => {
-                        if bytes.len() > 25 * 1024 * 1024 {
-                            app.show_toast("File too large for GitHub sync (max 25 MB).", true);
+                Some(path) => {
+                    if let Ok(meta) = std::fs::metadata(path) {
+                        if meta.len() > MAX_VAULT_FILE_BYTES {
+                            app.show_toast("File exceeds 15 MB GitHub vault limit.", true);
                             return;
                         }
-                        Some(bytes)
                     }
-                    Err(e) => {
-                        app.show_toast(format!("Unable to read file: {e}"), true);
-                        return;
+                    match std::fs::read(path) {
+                        Ok(bytes) => {
+                            if bytes.len() as u64 > MAX_VAULT_FILE_BYTES {
+                                app.show_toast("File exceeds 15 MB GitHub vault limit.", true);
+                                return;
+                            }
+                            Some(bytes)
+                        }
+                        Err(e) => {
+                            app.show_toast(format!("Unable to read file: {e}"), true);
+                            return;
+                        }
                     }
-                },
+                }
                 None => None,
             };
 
@@ -1099,5 +1109,26 @@ fn render_logout_confirm_modal(app: &mut ObsidianDesktopApp, ctx: &egui::Context
         app.logout_account_and_repository();
     } else if !open || close_clicked {
         app.active_modal = ActiveModal::None;
+    }
+}
+
+fn infer_mime_type(file_name: &str) -> &'static str {
+    let ext = file_name
+        .rsplit('.')
+        .next()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "txt" | "log" | "env" | "ini" | "cfg" => "text/plain",
+        "md" => "text/markdown",
+        "json" => "application/json",
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "zip" => "application/zip",
+        "pem" | "crt" | "cer" | "key" => "application/x-pem-file",
+        _ => "application/octet-stream",
     }
 }
